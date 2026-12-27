@@ -176,14 +176,37 @@ uv run python -m tuner eval --model Qwen/Qwen3-0.6B --adapter runs/x/adapter \
   --gguf http://127.0.0.1:8080/completion --gguf-model mein-modell
 ```
 
-Die Export-Kontrolle rendert die Prompts **einmal** und schickt denselben String an alle drei Pfade
-(Transformers, Adapter, llama.cpp-GGUF) mit identischem Greedy-Decoding. Sie meldet den gepaarten
-Unterschied und ob er innerhalb der Toleranz liegt — **sie blockiert den Export nicht**.
+### Export-Kontrolle: dasselbe Modell vor und nach dem GGUF-Export
 
-Gemessen (Qwen3-0.6B, SMS-Extraktion, 12 Beispiele): Basis 0/12, Adapter 12/12, GGUF f16 12/12,
-GGUF Q4_K_M 12/12 (Delta jeweils 0,000, innerhalb der Toleranz). Q4 wurde mit einem selbst gebauten
-`llama-quantize` erzeugt (`cmake --build build --target llama-quantize`); das llama-swap-Image
-enthält das Binary nicht.
+Ein Modell, das im Training gut aussieht, kann nach dem Export schlechter werden — durch
+Quantisierung, abweichende Template-Behandlung in llama.cpp oder unterschiedliche Decoding-Parameter.
+`tuner eval --gguf` prüft das auf **einem** Satz:
+
+- Die Prompts werden **einmal** gerendert und derselbe String geht an alle drei Pfade.
+- Alle Pfade nutzen identisches Greedy-Decoding (`temperature=0`), dieselben Stop-Tokens und dieselbe
+  maximale Antwortlänge.
+- Bewertet werden exact match und Feld-Genauigkeit, dazu ein gepaarter Bootstrap
+  (GGUF ↔ Adapter und Adapter ↔ Basis) mit 95-%-Konfidenzintervall.
+- Die Toleranz (`--tolerance`, Standard 0,02) wird **berichtet, nicht durchgesetzt**: der Export
+  bricht nie ab, der Report nennt „inside tolerance" oder „WARNING".
+
+| Pfad | Datei | Exact record | geparst |
+|---|---|---|---|
+| Basis (Transformers) | – | 0/12 | 12/12 |
+| Adapter (PEFT) | 20 MB | **12/12** | 12/12 |
+| GGUF f16 | 1,2 GB | **12/12** | 12/12 |
+| GGUF Q4_K_M | 379 MB (5,24 BPW) | **12/12** | 12/12 |
+
+Qwen3-0.6B mit SMS-Extraktions-Adapter, 12 Beispiele, `keys=betrag,kategorie,haendler`.
+GGUF gegen Adapter: **+0,000 [+0,000, +0,000]** · Adapter gegen Basis: +1,000 [+1,000, +1,000] ·
+Gate: innerhalb der Toleranz.
+
+Bei 12 Beispielen ist das Konfidenzintervall nullbreit, sobald alle Beispiele gleich abschneiden. Die
+Aussage lautet deshalb „kein messbarer Rückgang auf diesem Set", nicht „Q4 ist verlustfrei". Für ein
+belastbares Gate braucht es 100+ Beispiele und eine Aufgabe, bei der Fehler tatsächlich vorkommen.
+
+Q4 wurde mit einem selbst gebauten `llama-quantize` erzeugt (`cmake -B build-quant -DLLAMA_CURL=OFF`
+und `cmake --build build-quant --target llama-quantize`); das llama-swap-Image enthält das Binary nicht.
 
 Beispiel (Granite 3.1 1B MoE, Rechtssprach-Korpus, 300 Schritte): Holdout-Loss 2,097 → 1,752
 (Perplexity 8,14 → 5,77). Beispiel (Qwen3-0.6B, SMS-Extraktion, 80 Schritte): Feld-Genauigkeit
