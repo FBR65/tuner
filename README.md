@@ -38,6 +38,22 @@ uv run python -m tuner dataset split      --input data/all.jsonl --out data/trai
 
 Jeder Lauf schreibt einen Report: geschrieben, verworfen mit Grund, Kosten, Cache-Treffer.
 
+### Rechtssprach-Korpus aus der Bundes-API (ohne Modell, ohne GPU)
+
+`tools/legal_dataset.py` ist ein eigenständiges stdlib-Werkzeug (kein `tuner`-Import): es zieht
+Entscheidungen und Gesetzestexte von `https://testphase.rechtsinformationen.bund.de/v1`, extrahiert
+die Volltexte deterministisch und schreibt `prompt`/`completion`-JSONL, das `tuner` direkt nutzt.
+
+```bash
+uv run python tools/legal_dataset.py --out data/legal --decisions 40 --legislation 8
+uv run python tools/legal_dataset.py --out data/bgh --court BGH --date-from 2025-01-01 --decisions 100
+uv run python -m tuner validate --data data/legal/train.jsonl --fmt completion --eval data/legal/eval.jsonl
+uv run python -m tuner train --model Qwen/Qwen3-0.6B --data data/legal/train.jsonl --out runs/legal --seq-len 1024
+```
+
+Ergebnis: `corpus.jsonl`, `train.jsonl`, `eval.jsonl`, `manifest.json` (Filter, Dokumente, SHA-256,
+Lizenzhinweis). Antworten werden gecacht (`.cache/legal/`), 429/5xx werden respektiert.
+
 ## Was es kann
 
 | Fähigkeit | Kommando / Modul |

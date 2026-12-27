@@ -347,17 +347,18 @@ Gemeinsame Regeln:
 Ziel: ein Datensatz zum Training von Rechtssprache, **ohne Modell und ohne GPU** bei der Erzeugung.
 Quelle: `https://testphase.rechtsinformationen.bund.de/v1` (Rechtsprechung + Legislation).
 
-- Neuer Generator `tuner dataset from-legal --out DIR`; kein Teacher, kein Judge, keine Kosten,
-  kein Tokenizer. Nur stdlib (`urllib`, `json`, `xml.etree`, `hashlib`).
-- Abruf: Suche über `/rechtsprechung` (Filter `court`, `dateFrom`, `dateTo`, `searchTerm`) und
-  `/legislation` (`mostRelevantOn`), Volltexte je Dokument über JSON bzw. LegalDocML-XML.
+- **Eigenständiges Werkzeug** `tools/legal_dataset.py`: kein `tuner`-Import, kein Teacher, kein Judge,
+  keine Kosten, kein Tokenizer, nur stdlib (`urllib`, `json`, `xml.etree`, `hashlib`).
+  `tuner` konsumiert nur das Ergebnis; die Kopplung ist das Dateiformat, nicht Code.
+- Abruf: Suche über `/rechtsprechung` (Filter `--court`, `--date-from`, `--date-to`, `--search-term`)
+  und `/legislation` (`mostRelevantOn`), Volltexte je Dokument über JSON bzw. LegalDocML-XML.
   Antworten werden per URL-Hash gecacht (`.cache/legal/`), 429 ⇒ `Retry-After`, 5xx ⇒ Backoff.
 - Extraktion: Entscheidungen aus den strukturierten Feldern (`leitsatz`, `tenor`, `tatbestand`,
   `entscheidungsgruende`, `gruende`, `abweichendeMeinung`); Normen aus `article`-Elementen
   (`num` + `heading` + Text), Marker/Fußnoten werden verworfen.
-- Ausgabeformat: **`completion`** (`prompt` = Zitatkopf + Abschnitt, `completion` = Text-Chunk).
-  Bewusst kein `chat`: Chat setzt ein modellspezifisches Template voraus; `completion` funktioniert
-  für jedes Decoder-Modell, auch ohne Chat-Template.
+- Ausgabeformat: **`completion`** (`prompt` = Zitatkopf + Abschnitt, `completion` = Text-Chunk),
+  damit `tuner validate --fmt completion` und `tuner train` ohne Anpassung funktionieren.
+  Bewusst kein `chat`: Chat setzt ein modellspezifisches Template voraus.
 - Chunks ≤ `--chunk-size` (Default 1200), satzgrenzenbewusst, keine Überlappung; Fragmente
   < `--min-chars` werden verworfen. Dedup über normalisierten Text-Hash.
 - Split deterministisch per Hash (Default 15 % Eval), Dateien `corpus.jsonl`, `train.jsonl`,
