@@ -450,3 +450,78 @@ Zusätzlich: `--chunk-size` fehlte in der CLI (nur intern vorhanden) — ergänz
 Der Judge ist auch nach der Schärfung ein Modell, keine Wahrheit: bei 3 Fragen trennt er 5 von 7
 Punkten, das ist eine Tendenz, kein Beweis. Für Entscheidungen bleibt die menschliche Stichprobe
 nötig (`docs/QUALITY.md` §4).
+
+## 29. Revision 10 — Rechtssprach-Korpus aus der Bundes-API (eigenständig, ohne Modell/GPU)
+
+- **Spec-Freigabe:** nicht eingeholt (autonomer Lauf). Die Spec steht als `SPEC.md` §12; geprüft
+  wurde gegen sie, nicht gegen eine vorab bestätigte Fassung.
+- **Quellzustand des finalen Runs:** `ff06b0a` (Code + Datensatz); dieser Report-Commit folgt darauf.
+- **Umgebungsänderungen:** keine neuen Abhängigkeiten. `tools/legal_dataset.py` nutzt nur die
+  Standardbibliothek; `.gitignore` ignoriert jetzt `.cache/` (Antwort-Cache).
+
+### 29.1 Abnahmekriterien → Test
+
+| Kriterium | Test | Status |
+|---|---|---|
+| XML: `num`/`heading` als Label, Text ohne Label, Fußnoten/Marker raus | `test_legislation_articles_extract_num_heading_and_text` | grün |
+| Entscheidungen: Feldreihenfolge, leere Felder übersprungen | `test_decision_sections_keep_order_and_skip_empty_fields` | grün |
+| Chunks ≤ `size`, kein Inhaltsverlust (Property) | `test_chunks_respect_size_and_lose_no_content` (hypothesis) | grün |
+| Absatz-Packing und lange Wörter | `test_paragraph_packing_respects_size`, `test_chunks_split_long_unpunctuated_text` | grün |
+| 429 ⇒ `Retry-After`, 5xx/Netz ⇒ Backoff, 4xx ohne Retry | `test_api_retries_on_429_…`, `test_api_gives_up_after_retryable_errors`, `test_api_does_not_retry_404`, `test_api_retries_connection_errors` | grün |
+| Cache: zweiter Aufruf ohne Netz; `--no-cache` schreibt nichts | `test_api_reads_second_time_from_cache`, `test_no_cache_means_no_cache_files` | grün |
+| `/v1/...`-Pfade werden nicht doppelt präfigiert | `test_api_resolves_v1_paths_without_doubling_the_prefix` | grün |
+| Paging über `view.next` | `test_collection_pages_and_unwraps_items` | grün |
+| Dedup normalisiert; Split deterministisch; Manifest-Hashes stimmen | `test_build_is_deterministic_and_deduplicates`, `test_build_writes_completion_rows_split_and_manifest` | grün |
+| Ausgabe ist `tuner`-kompatibles `completion` | `test_output_is_tuner_compatible_completion` (`detect_format` + `validate`, 0 Issues) | grün |
+| Kein `tuner`/`torch`/`transformers`-Import im Werkzeug | `test_tool_does_not_import_tuner_torch_or_transformers` (Subprozess) | grün |
+| Fehlerpfade zählen statt abbrechen | `test_builder_counts_fetch_and_no_text_drops`, `…bad_xml_and_missing_encoding` | grün |
+
+### 29.2 Gauntlet-Layer (finaler Run, `ff06b0a`)
+
+| Layer | Kommando | Ergebnis |
+|---|---|---|
+| Lint | `uv run ruff check tools tests` | 0 Findings |
+| Format | `uv run ruff format --check tools/legal_dataset.py tests/test_legal_dataset_tool.py` | sauber |
+| Typen | `uv run mypy tools/legal_dataset.py` | `Success: no issues found` |
+| Volle Suite | `uv run pytest -q` | **171 Tests, Exit 0**, 30 davon für das Werkzeug |
+| Coverage (Werkzeug, branch) | `uv run coverage run --branch --source=tools -m pytest tests/test_legal_dataset_tool.py && uv run coverage report` | **96 %** (346 Statements, 5 verfehlt; Rest sind seltene Fehlerzweige) |
+| Mutation (Werkzeug) | `uv run python tools/mutate_legal.py` | **5/5 getötet** (Fußnote, Chunk-Limit, Dedup, Split, Manifest-Hash) |
+| Mutation (tuner, unverändert) | `make gauntlet` | **12/12 getötet** |
+| Supply chain | `make gauntlet` → `pip-audit` | keine bekannten Schwachstellen (nur `tuner` selbst ist nicht auf PyPI) |
+| Secrets | `make gauntlet` → `tools/secrets.py` | 161 Dateien, keine Funde |
+
+### 29.3 Echter Lauf gegen die API (kein Fixture)
+
+```
+uv run python tools/legal_dataset.py --out data/legal --decisions 40 --legislation 8
+```
+
+| Kennzahl | Wert |
+|---|---|
+| Dokumente | 48 (40 Entscheidungen, 8 Gesetze) |
+| Zeilen | 1079 (964 Rechtsprechung, 115 Legislation) |
+| Split | 918 train / 161 eval |
+| Verworfen | 17 Duplikate, 10 zu kurze Fragmente |
+| Chunk-Länge | p50 1104, p95 1196, max 1200 Zeichen |
+| Validierung | `tuner validate --data data/legal/train.jsonl --fmt completion --eval data/legal/eval.jsonl` → `blocked: false`, 0 Errors, 0 Warnings, 0 Duplikate, 0 Leakage |
+| Corpus-SHA-256 | `4d1a6a73a1ccc464d2df0ad7d5598b6219920a42419d65be394d0f15078aae5c` |
+| Reproduzierbarkeit | zweiter Lauf aus dem Cache auf `/tmp`: identische `corpus.jsonl`/`eval.jsonl`-Hashes (Zeitstempel steht nur im Manifest) |
+| Modell/GPU | keine: reine stdlib-Extraktion, Laufzeit 7 s, 0 VRAM |
+
+### 29.4 Bekannte Grenzen
+
+- **Lizenz ungeklärt:** Die Testphase-API hat noch keine Nutzungsbedingungen (erwartet 2028). Das
+  Manifest sagt das; der Datensatz ist kein Lizenzversprechen.
+- **Nur aktuelle Gesetzesfassungen:** Die Testphase liefert keine historischen Versionen (angekündigt
+  für 2028). Der Korpus ist damit zeitpunktabhängig; der Cache friert den abgerufenen Stand ein.
+- **Struktureller Korpus, keine Aufgaben:** Es sind Text-/Zitatpaare, keine Q&A- oder
+  Klassifikationsaufgaben. Genau deshalb ist das Werkzeug modellunabhängig — Aufgaben wären eine
+  andere Spec.
+- **Dedup ist exakt (normalisiert), nicht semantisch:** Wiederholte Formulierungen in verschiedenen
+  Entscheidungen bleiben erhalten; Near-Dup-Filter bräuchte einen Schwellenwert und wäre eine
+  Bewertungsentscheidung.
+- **Eval-Split ist hash-, nicht themenstratifiziert:** Rechtsgebiete können zwischen train/eval
+  ungleich verteilt sein; für ein reines Sprachkorpus ist das akzeptabel, für Fähigkeitsmessung
+  nicht.
+- **Personenbezug:** Gerichtsentscheidungen sind öffentlich, enthalten aber Namen/Sachverhalte.
+  Vor Veröffentlichung eines trainierten Modells ist eine Prüfung nötig.
