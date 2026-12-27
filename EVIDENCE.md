@@ -280,3 +280,55 @@ Ergebnis: `all_experts` auf OLMoE braucht **~14 GB VRAM** auf einem Gerät (oder
 Geräte mit residenten Experten). Der Planer sagt das vorher mit Zahl, statt in einen OOM zu laufen.
 Ein Lauf auf echten OLMoE-Gewichten ist hier deshalb **nicht** erfolgt — das ist eine Hardware-Grenze,
 keine offene Code-Stelle; der Codepfad ist am gleichen Architekturtyp (fused, tiny) end-to-end belegt.
+
+---
+
+# Nachtrag (Rev. 8) — `all_experts` auf echten MoE-Gewichten: Granite 3.1 MoE 1B
+
+**Quellzustand:** `2764f29` · **124 Tests**, Coverage **71 %**, **10/10 Mutanten**, `make gauntlet` Exit 0.
+
+## 17. Ergebnis: ja, es läuft — auf 8 GB
+
+`ibm-granite/granite-3.1-1b-a400m-instruct` (Apache-2.0, 2,67 GB bf16):
+
+```
+inspect:  arch=granitemoe, params_b=1.335, active_params_b=0.429  (IBM: "1B, 400M active")
+          fused_expert_params = (block_sparse_moe.experts.gate_up_proj,
+                                 block_sparse_moe.experts.down_proj)
+          bnb_quantizable = 0.094
+train:    --moe-strategy all_experts --steps 20 --seq-len 256 --batch 4
+          20 Schritte, 8,3 s, VRAM-Peak 6,36 GB, Loss 3,64 → 0,42
+adapter:  target_modules=[q_proj,k_proj,o_proj,v_proj]
+          target_parameters=[block_sparse_moe.experts.gate_up_proj,
+                             block_sparse_moe.experts.down_proj]
+          96 von 288 Adapter-Tensoren liegen in den Experten
+chat:     Basis  → "I am an artificial intelligence designed to assist…"
+          Tuned  → "Hohoho! Ich bin der Weihnachtsmann vom Nordpol, wo die Wichtel…"
+```
+
+Die Persona **und** die Datensprache (Deutsch) sitzen, obwohl Granite englisch antwortet — die
+Experten-LoRA wirkt also tatsächlich. Das ist der erste echte `all_experts`-Lauf auf echten
+MoE-Gewichten in diesem Projekt.
+
+## 18. Drei Bugs, die dieser Test gefunden hat
+
+1. **Experten-Erkennung war namensabhängig.** Granite benennt die fused Tensoren im Checkpoint
+   `input_linear`/`output_linear`, die instanziierte Architektur dagegen `experts.gate_up_proj`.
+   Regel jetzt: **jeder 3-D-Parameter ohne „embed" ist ein fused Expertentensor** — unabhängig vom Namen.
+   Test: `test_granite_style_fused_experts_are_found_by_shape_not_name`.
+2. **Parameterzahl doppelt gezählt.** `_count_params` addierte `layer0 × n_layers` **plus** alle übrigen
+   Layer → 2,565 B statt 1,335 B. Fix: Nicht-Layer-Anteil schließt jeden Layer-Index aus
+   (`.layers.\d+.`). Test: `test_param_count_does_not_double_count_layers`.
+3. **`active_params` war `total`.** Zwei Ursachen: `num_local_experts`/`intermediate_size` wurden nicht
+   gelesen, und die fused Summe wurde mit `n_layers` multipliziert, obwohl die Shapes schon alle Layer
+   enthalten. Jetzt 0,429 B — plausibel gegen IBMs 400 M. Test: `test_active_params_use_the_routing_ratio`.
+
+Zusätzlich: Granites Chat-Template ruft `strftime_now()`; unsere Jinja-Umgebung kannte die von
+transformers injizierten Helfer nicht → `UndefinedError`. Jetzt werden `strftime_now` und
+`raise_exception` bereitgestellt (`test_template_helpers_like_transformers_are_available`).
+
+## 19. Was daraus für OLMoE folgt
+
+Die Grenze aus Rev. 7 bleibt korrekt: OLMoE hat 13,8 GB fused Experten, Granite 2,67 GB. `all_experts`
+ist damit keine Frage des Codes mehr, sondern der Modellgröße. Empfehlung im README: für echte
+MoE-Trainingsläufe auf 8 GB ist Granite 3.1 1B-A400M das Referenzmodell.

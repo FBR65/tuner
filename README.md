@@ -31,7 +31,7 @@ make serve                                            # Web-UI: http://127.0.0.1
 | Response-Destillation + Judge über OpenAI-kompatiblen Endpunkt | `tuner distill` |
 | Bewertung: exact match, Feld-Genauigkeit, gepaarter Bootstrap | `tuner eval --keys a,b` |
 | Merge → GGUF → llama-swap-Eintrag | `tuner export --merge DIR --gguf x.gguf --llama-cpp ~/llama.cpp` |
-| MoE: Erkennung, Default `shared_attention`; `all_experts` auch für fused Experten (PEFT `target_parameters`, braucht ~14 GB VRAM bei OLMoE) | `--moe-strategy` |
+| MoE: Erkennung, Default `shared_attention`; `all_experts` auch für fused Experten (PEFT `target_parameters`). Referenz: Granite 3.1 1B-A400M läuft auf 8 GB; OLMoE (13,8 GB) braucht ~14 GB VRAM | `--moe-strategy` |
 
 ## Grenzen (bewusst)
 

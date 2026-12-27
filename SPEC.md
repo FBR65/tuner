@@ -1,6 +1,6 @@
 # SPEC — „tuner": lokales Auto-Finetuning beliebiger Decoder-LLMs
 
-Status: **freigegeben (Rev. 7)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
+Status: **freigegeben (Rev. 8)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
 Vorbild-UI: https://pro.byhand.ai/workflow/fine-tune-santa · Fachliche Basis: PDFs Teil 1–3 (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF-Export)
 
 ## 1. Ziel
@@ -309,3 +309,14 @@ Für den echten Einsatz: Teacher per `openai://`-Endpoint (dann immer `response`
   `all_experts` + CPU-Offload wird verweigert (Parameter müssen resident sein).
 - Speicherwahrheit: fused Experten bleiben bf16 → OLMoE `all_experts` braucht ~14 GB VRAM.
   Der Planer verweigert auf 7,6 GB mit Zahl; kein stiller OOM.
+
+## 10. Revision 8 — MoE-Erkennung generalisiert (Granite 3.1 MoE 1B)
+
+- Fused Experten werden über die **Shape** erkannt (3-D-Parameter ohne „embed"), nicht über den Namen.
+  Granite benennt sie im Checkpoint `input_linear`/`output_linear`, die Architektur `experts.gate_up_proj`.
+- Parameterzählung: Layer-Anteil × Tiefe **plus** Nicht-Layer-Rest; kein Layer darf doppelt zählen.
+- aktive Parameter: Routing-Verhältnis `num_experts_per_tok / experts`, Experten aus `num_experts`
+  oder `num_local_experts`, Größe aus `moe_intermediate_size` oder `intermediate_size`.
+- Chat-Template-Helfer von transformers (`strftime_now`, `raise_exception`) stehen im Renderer bereit.
+- Beleg: `all_experts` auf Granite 3.1 1B-A400M trainiert real auf 8 GB (6,36 GB Peak),
+  Adapter enthält 96 Experten-Tensoren. OLMoE bleibt mit 13,8 GB die dokumentierte Hardware-Grenze.
