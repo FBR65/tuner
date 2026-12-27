@@ -582,3 +582,49 @@ Der erste Vorher/Nachher-Vergleich war **ungültig**: `PeftModel.from_pretrained
 Adapter in dasselbe Objekt, also generierte auch „base" mit Adapter — beide Ausgaben waren identisch.
 Erst mit zwei getrennten Modellinstanzen (Basismodell generieren, freigeben, dann Adapter laden) zeigt
 sich der Unterschied. Lehre: Vorher/Nachher braucht zwei unabhängig geladene Modelle.
+
+---
+
+# Nachtrag (Rev. 12) — Export-Kontrolle: wird vor und nach dem GGUF-Export dasselbe gemessen?
+
+**Quellzustand:** `dcd3156` · **188 Tests**, Coverage **70 %**, **12/12 Mutanten**, `make gauntlet` Exit 0.
+
+## 33. Antwort: vorher nein, jetzt ja
+
+Bisher gab es **keine** Bewertung nach dem Export — nur eine Strukturprüfung des GGUF und eine
+einzelne qualitative Antwort. Neu: `tuner eval --gguf` vergleicht drei Pfade auf **demselben** Satz
+mit **einem** gerenderten Prompt-String und identischem Greedy-Decoding:
+
+```
+Basis (Transformers) → Adapter (Transformers+PEFT) → GGUF (llama.cpp /completion, temp=0)
+```
+Kennzahlen: exact match, Feld-Genauigkeit, gepaarter Bootstrap (GGUF↔Adapter, Adapter↔Basis).
+Toleranz (`--tolerance`, Default 0,02) wird **berichtet, nie durchgesetzt** (so vom Nutzer gewählt).
+
+## 34. Messung (Qwen3-0.6B, SMS-Extraktion, 12 Beispiele, keys betrag/kategorie/haendler)
+
+| Pfad | Datei | Exact record | parsed |
+|---|---|---|---|
+| Basis | – | 0/12 | 12/12 |
+| Adapter | PEFT | **12/12** | 12/12 |
+| GGUF f16 | 1,2 GB | **12/12** | 12/12 |
+| GGUF Q4_K_M | 379 MB (5,24 BPW) | **12/12** | 12/12 |
+
+GGUF vs. Adapter: **+0,000 [+0,000, +0,000]** · Adapter vs. Basis: +1,000 [+1,000, +1,000] ·
+Gate: innerhalb der Toleranz. Q4 wurde mit einem eigens gebauten `llama-quantize` erzeugt
+(`cmake --build build-quant --target llama-quantize`), weil das llama-swap-Image das Binary nicht enthält.
+
+## 35. Grenze dieser Messung (wichtig)
+
+Bei 12 Beispielen ist das Konfidenzintervall **nullbreit**, wenn alle Beispiele gleich abschneiden.
+Die Aussage lautet daher: „kein messbarer Rückgang auf diesem Set", **nicht** „Q4 ist verlustfrei".
+Für ein echtes Export-Gate braucht es 100+ Beispiele und eine Aufgabe, bei der Fehler vorkommen —
+die SMS-Extraktion ist nach 80 Schritten zu leicht, um Quantisierung zu stressen.
+
+## 36. Bug, den der echte Server aufgedeckt hat
+
+`/v1/completion` gibt bei llama-swap **404**; gültig sind `/completion` (nativ) und
+`/v1/completions` (OpenAI-Format). Zusätzlich routet llama-swap nur mit gesetztem `model`-Feld.
+Der Client leitet die URL jetzt korrekt ab, liest beide Antwortformate (`content` und
+`choices[0].text`) und meldet Transportfehler mit URL. Tests: 4 URL-Formen, OpenAI-Payload,
+Transportfehler.
