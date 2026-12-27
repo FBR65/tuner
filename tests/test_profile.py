@@ -16,6 +16,8 @@ QWEN_WEIGHTS = {
     "model.layers.0.mlp.down_proj.weight": [1024, 3072],
     "model.norm.weight": [1024],
     "lm_head.weight": [151936, 1024],
+    # some families put a projection-shaped child under lm_head; it must never be trained
+    "lm_head.dense.weight": [1024, 1024],
 }
 
 GEMMA_WEIGHTS = {
@@ -123,6 +125,7 @@ def test_qwen_targets_from_real_weight_names(tmp_path):
     assert "q_proj" in p.lora_targets and "down_proj" in p.lora_targets
     assert "embed_tokens" not in p.lora_targets
     assert "lm_head" not in p.lora_targets
+    assert "dense" not in p.lora_targets, "a projection under lm_head must stay frozen"
     assert p.attention == "gqa"
     assert p.n_kv_heads == 8 and p.n_heads == 16
     assert p.has_chat_template is True
