@@ -384,7 +384,7 @@ def build_legal_dataset(
                     "prompt": f"{header}\n{section.label}\n\n",
                     "completion": chunk,
                     "source": {**source, "section": section.label},
-                    "provenance": {**provenance, "retrieved_at": retrieved_at},
+                    "provenance": provenance,
                 }
             )
 
