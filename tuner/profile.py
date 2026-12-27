@@ -201,9 +201,9 @@ def _count_params(shapes: dict[str, list[int]], cfg: dict[str, Any]) -> tuple[fl
         else:
             total = sum(_numel(v) for v in shapes.values())
         if total > 0:
-            active = total
+            active: float = float(total)
             if int(tc.get("num_experts", 1) or 1) > 1:
-                active = _moe_active(shapes, cfg, layers, total)
+                active = float(_moe_active(shapes, cfg, layers, total))
             return total / 1e9, active / 1e9
     return _count_params_from_config(cfg)
 
@@ -242,9 +242,7 @@ def _moe_active(shapes: dict[str, list[int]], cfg: dict[str, Any], layers: int, 
     tc = _text_cfg(cfg)
     per_tok = int(tc.get("num_experts_per_tok", 2) or 2)
     experts = int(tc.get("num_experts", 1) or 1)
-    expert_numel = sum(
-        _numel(s) for k, s in shapes.items() if ".experts." in k and ".experts.0." in k
-    )
+    expert_numel = sum(_numel(s) for k, s in shapes.items() if ".experts." in k and ".experts.0." in k)
     if expert_numel and experts:
         frozen = expert_numel * (experts - per_tok) * layers
         return max(1.0, total - frozen)
@@ -373,7 +371,10 @@ def _chat_template(d: Path) -> str | None:
     cfg = _read_json(cfg_path)
     tpl = cfg.get("chat_template")
     if isinstance(tpl, list):
-        tpl = next((t.get("template") for t in tpl if t.get("name") == "default"), tpl[0].get("template") if tpl else None)
+        tpl = next(
+            (t.get("template") for t in tpl if t.get("name") == "default"),
+            tpl[0].get("template") if tpl else None,
+        )
     if not isinstance(tpl, str) or "{%" not in tpl:
         return None
     return tpl

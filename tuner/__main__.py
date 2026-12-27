@@ -111,8 +111,8 @@ def cmd_train(args: argparse.Namespace) -> int:
 
 
 def cmd_distill(args: argparse.Namespace) -> int:
-    from tuner.distill import Teacher, TeacherConfig, build_dataset, check_budget, estimate_cost
     from tuner.data import load_jsonl
+    from tuner.distill import Teacher, TeacherConfig, build_dataset, check_budget
 
     cfg = TeacherConfig(
         base_url=args.base_url,

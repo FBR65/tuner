@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 
 import pytest
@@ -41,7 +40,7 @@ def test_rank_of_is_bijective(node_rank, local_rank, gpus):
 
 
 def test_rank_mapping_for_3x4():
-    ranks = [rank_of(n, l, 4) for n in range(3) for l in range(4)]
+    ranks = [rank_of(n, loc, 4) for n in range(3) for loc in range(4)]
     assert ranks == list(range(12))
 
 

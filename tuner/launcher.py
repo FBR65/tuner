@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -154,9 +155,7 @@ def effective_batch(per_device_batch: int, grad_accum: int, world_size: int) -> 
     return per_device_batch * grad_accum * world_size
 
 
-def rescale_grad_accum(
-    old_accum: int, new_world: int, per_device_batch: int, batch_eff: int
-) -> int:
+def rescale_grad_accum(old_accum: int, new_world: int, per_device_batch: int, batch_eff: int) -> int:
     """Keep the effective batch constant after an elastic restart changed the node count."""
     span = per_device_batch * new_world
     if span <= 0:

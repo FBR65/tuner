@@ -14,8 +14,18 @@ TEMPLATE = (
 )
 
 EXAMPLES = [
-    {"messages": [{"role": "user", "content": "Who are you?"}, {"role": "assistant", "content": "Ho ho ho!"}]},
-    {"messages": [{"role": "user", "content": "Where do you live?"}, {"role": "assistant", "content": "North Pole."}]},
+    {
+        "messages": [
+            {"role": "user", "content": "Who are you?"},
+            {"role": "assistant", "content": "Ho ho ho!"},
+        ]
+    },
+    {
+        "messages": [
+            {"role": "user", "content": "Where do you live?"},
+            {"role": "assistant", "content": "North Pole."},
+        ]
+    },
 ]
 
 
@@ -62,8 +72,13 @@ def test_leakage_between_splits():
 def test_template_inconsistency_blocks():
     ex = [
         {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]},
-        {"messages": [{"role": "system", "content": "x"}, {"role": "user", "content": "c"},
-                      {"role": "assistant", "content": "d"}]},
+        {
+            "messages": [
+                {"role": "system", "content": "x"},
+                {"role": "user", "content": "c"},
+                {"role": "assistant", "content": "d"},
+            ]
+        },
     ]
     rep = validate(ex, fmt="chat", chat_template=TEMPLATE, encode=fake_encode)
     assert any(i.code == "template_inconsistent" for i in rep.issues)
@@ -93,9 +108,7 @@ def test_completion_format_forces_no_chat_template():
 @given(st.lists(st.integers(min_value=1, max_value=200), min_size=1, max_size=8))
 @settings(max_examples=50, deadline=None)
 def test_collate_pads_to_batch_max_not_global(lengths):
-    samples = [
-        {"input_ids": [1] * n, "labels": [-100] + [1] * (n - 1)} for n in lengths
-    ]
+    samples = [{"input_ids": [1] * n, "labels": [-100] + [1] * (n - 1)} for n in lengths]
     batch = collate(samples, pad_token_id=0)
     assert batch["input_ids"].shape[-1] == max(lengths)
     assert batch["attention_mask"].shape == batch["input_ids"].shape

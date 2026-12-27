@@ -8,8 +8,9 @@ or the chat template silently differed between examples.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from tuner.hardware import ModelEstimate  # noqa: F401  (re-exported for callers)
 

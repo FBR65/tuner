@@ -4,7 +4,6 @@ import torch
 from tuner.train import epoch_order, masked_cross_entropy
 
 
-
 def test_masked_loss_has_zero_gradient_on_prompt_tokens():
     torch.manual_seed(0)
     emb = torch.nn.Embedding(50, 8)

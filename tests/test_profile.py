@@ -111,7 +111,14 @@ GPT2_CFG = {"architectures": ["GPT2LMHeadModel"], "n_embd": 768, "n_layer": 12, 
 
 
 def test_qwen_targets_from_real_weight_names(tmp_path):
-    p = detect(make_model(tmp_path, QWEN_CFG, QWEN_WEIGHTS, chat_template="{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"))
+    p = detect(
+        make_model(
+            tmp_path,
+            QWEN_CFG,
+            QWEN_WEIGHTS,
+            chat_template="{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}",
+        )
+    )
     assert p.arch == "qwen3"
     assert "q_proj" in p.lora_targets and "down_proj" in p.lora_targets
     assert "embed_tokens" not in p.lora_targets
@@ -146,7 +153,14 @@ def test_gemma_multimodal_is_flagged_and_blocked(tmp_path):
 
 
 def test_moe_default_is_shared_attention(tmp_path):
-    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS, chat_template="{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"))
+    p = detect(
+        make_model(
+            tmp_path,
+            MOE_CFG,
+            MOE_WEIGHTS,
+            chat_template="{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}",
+        )
+    )
     assert p.is_moe is True
     assert p.moe_experts == 64
     assert p.moe_strategy == "shared_attention"

@@ -13,10 +13,11 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 LOGIT_SUPPORTED = False
 KEY_ENV = "TUNER_TEACHER_API_KEY"
@@ -36,9 +37,7 @@ class TeacherConfig:
 
     def __post_init__(self) -> None:
         if self.max_cost_usd is None:
-            raise ValueError(
-                "max_cost_usd is required: no API run without a spending limit (--max-cost)."
-            )
+            raise ValueError("max_cost_usd is required: no API run without a spending limit (--max-cost).")
         if not self.base_url:
             raise ValueError("base_url is required")
 
@@ -156,10 +155,7 @@ def estimate_cost(prompts: Sequence[str], cfg: TeacherConfig, max_tokens: int | 
     """Rough but explicit: ~4 chars per token in, max_tokens out."""
     out_tokens = max_tokens if max_tokens is not None else cfg.max_tokens
     in_tokens = sum(max(1, len(p) // 4) for p in prompts)
-    return (
-        in_tokens / 1e6 * cfg.price_in_per_mtok
-        + out_tokens * len(prompts) / 1e6 * cfg.price_out_per_mtok
-    )
+    return in_tokens / 1e6 * cfg.price_in_per_mtok + out_tokens * len(prompts) / 1e6 * cfg.price_out_per_mtok
 
 
 def check_budget(prompts: Sequence[str], teacher: Teacher) -> float:
@@ -172,9 +168,7 @@ def check_budget(prompts: Sequence[str], teacher: Teacher) -> float:
     return cost
 
 
-def build_dataset(
-    prompts: Sequence[str], teacher: Teacher, out_path: str | Path
-) -> dict[str, Any]:
+def build_dataset(prompts: Sequence[str], teacher: Teacher, out_path: str | Path) -> dict[str, Any]:
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     written = 0

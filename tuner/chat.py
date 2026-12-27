@@ -31,8 +31,8 @@ class ChatSession:
     max_new_tokens: int = 128
 
     def __post_init__(self) -> None:
-        self._model = None
-        self._tokenizer = None
+        self._model: Any = None
+        self._tokenizer: Any = None
 
     def _load(self) -> None:
         if self._model is not None:
@@ -50,7 +50,7 @@ class ChatSession:
             kwargs["device_map"] = {"": 0}
         elif self.precision in {"bf16", "auto"} and torch.cuda.is_available():
             kwargs["dtype"] = torch.bfloat16
-        model = AutoModelForCausalLM.from_pretrained(self.model_dir, **kwargs)
+        model: Any = AutoModelForCausalLM.from_pretrained(self.model_dir, **kwargs)
         if not use_int4:
             model = model.to("cuda" if torch.cuda.is_available() else "cpu")
         if self.adapter:

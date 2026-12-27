@@ -85,7 +85,8 @@ def merge_lora(base: Any, a: Any, b: Any, alpha: float, rank: int) -> Any:
         raise ValueError(f"rank {rank} does not match B shape {tuple(b.shape)} (shape mismatch)")
     if b.shape[0] != base.shape[0] or a.shape[1] != base.shape[1]:
         raise ValueError(
-            f"adapter shapes A{tuple(a.shape)}/B{tuple(b.shape)} do not match base {tuple(base.shape)} (shape mismatch)"
+            f"adapter shapes A{tuple(a.shape)}/B{tuple(b.shape)} do not match "
+            f"base {tuple(base.shape)} (shape mismatch)"
         )
     return base + (alpha / rank) * (b @ a)
 
@@ -111,7 +112,15 @@ def gguf_export(model_dir: str | Path, out_file: str | Path, llama_cpp_dir: str 
     out = Path(out_file)
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [__import__("sys").executable, str(script), str(model_dir), "--outfile", str(out), "--outtype", "f16"],
+        [
+            __import__("sys").executable,
+            str(script),
+            str(model_dir),
+            "--outfile",
+            str(out),
+            "--outtype",
+            "f16",
+        ],
         check=True,
     )
     return out

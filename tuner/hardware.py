@@ -248,7 +248,6 @@ def plan(
 
     precision = "bf16" if hw.bf16_all else "fp16"
     world = hw.world_size
-    limit = 0.9 * hw.min_vram_gb
 
     def emit(strategy: str, prec: str, bits: int, shards: int, weight_shards: int = 1) -> Plan | None:
         picked = _pick_batch(est, bits, hw, shards, target_effective_batch, weight_shards)

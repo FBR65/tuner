@@ -21,8 +21,7 @@ def test_index_page_served(client):
 
 def test_validate_endpoint_reports_blocked_dataset(client):
     payload = {
-        "examples": [{"messages": [{"role": "user", "content": "hi"},
-                                   {"role": "assistant", "content": ""}]}],
+        "examples": [{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}]}],
         "fmt": "chat",
         "chat_template": "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}",
         "encode": "char",
@@ -60,8 +59,14 @@ def test_plan_endpoint_uses_per_rank_rule(client):
 def test_plan_endpoint_rejects_heterogeneous(client):
     r = client.post(
         "/api/plan",
-        json={"params_b": 1.0, "trainable_m": 10, "seq_len": 1024, "hidden_size": 1024,
-              "n_layers": 12, "gpus": [{"vram_gb": 8}, {"vram_gb": 24}]},
+        json={
+            "params_b": 1.0,
+            "trainable_m": 10,
+            "seq_len": 1024,
+            "hidden_size": 1024,
+            "n_layers": 12,
+            "gpus": [{"vram_gb": 8}, {"vram_gb": 24}],
+        },
     )
     assert r.status_code == 400
     assert "homogen" in r.json()["detail"].lower()
@@ -88,10 +93,22 @@ def test_unknown_run_is_404(client):
 
 def test_upload_then_validate_roundtrip(client, tmp_path: Path):
     ds = tmp_path / "d.jsonl"
-    ds.write_text("\n".join(json.dumps({"messages": [
-        {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ho"}]}) for _ in range(3)))
-    r = client.post("/api/validate", json={"path": str(ds), "fmt": "chat",
-                                           "chat_template": "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}",
-                                           "encode": "char"})
+    ds.write_text(
+        "\n".join(
+            json.dumps(
+                {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ho"}]}
+            )
+            for _ in range(3)
+        )
+    )
+    r = client.post(
+        "/api/validate",
+        json={
+            "path": str(ds),
+            "fmt": "chat",
+            "chat_template": "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}",
+            "encode": "char",
+        },
+    )
     assert r.status_code == 200
     assert r.json()["n_examples"] == 3

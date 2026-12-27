@@ -9,19 +9,18 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import random
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
 
 Emit = Callable[[dict[str, Any]], None]
 
 
 def masked_cross_entropy(logits: Any, labels: Any) -> Any:
     """Cross entropy over answer tokens only; raises if nothing is left to learn from."""
-    import torch
     import torch.nn.functional as F
 
     if logits.dim() == 3:
@@ -87,7 +86,6 @@ def _seed_everything(seed: int, rank: int = 0) -> None:
         torch.cuda.manual_seed_all(seed + rank)
 
 
-
 DDP_SMOKE_SCRIPT = """
 import json, os, torch, torch.distributed as dist
 from tuner.train import dist_init, epoch_order, masked_cross_entropy
@@ -119,6 +117,7 @@ if rank == 0:
 dist.barrier()
 dist.destroy_process_group()
 """
+
 
 @dataclass
 class TrainConfig:
@@ -169,11 +168,14 @@ class Trainer:
     def preflight(self) -> dict[str, Any]:
         import torch
 
-        from tuner.data import encode_examples, load_jsonl, validate
+        from tuner.data import load_jsonl, validate
         from tuner.hardware import inventory, plan
         from tuner.profile import detect
 
-        profile = detect(self.cfg.model_dir, moe_strategy="all_experts" if self.cfg.moe_targets_experts else "shared_attention")
+        profile = detect(
+            self.cfg.model_dir,
+            moe_strategy="all_experts" if self.cfg.moe_targets_experts else "shared_attention",
+        )
         profile.require_trainable()
         examples = load_jsonl(self.cfg.data_path)
         eval_examples = load_jsonl(self.cfg.eval_path) if self.cfg.eval_path else None
@@ -184,7 +186,9 @@ class Trainer:
 
         report = validate(
             examples,
-            fmt="chat" if "messages" in examples[0] else ("qa" if "question" in examples[0] else "completion"),
+            fmt="chat"
+            if "messages" in examples[0]
+            else ("qa" if "question" in examples[0] else "completion"),
             chat_template=profile.chat_template,
             encode=encode,
             eval_examples=eval_examples,
@@ -192,7 +196,9 @@ class Trainer:
         if report.blocked:
             raise ValueError(
                 "dataset validation blocked training: "
-                + "; ".join(f"line {i.line}: {i.message}" for i in report.issues if i.severity == "error")[:800]
+                + "; ".join(f"line {i.line}: {i.message}" for i in report.issues if i.severity == "error")[
+                    :800
+                ]
             )
 
         hw = inventory()
@@ -236,7 +242,7 @@ class Trainer:
         else:
             kwargs["torch_dtype"] = torch.bfloat16 if plan.precision == "bf16" else torch.float16
         kwargs["low_cpu_mem_usage"] = True
-        model = AutoModelForCausalLM.from_pretrained(self.cfg.model_dir, **kwargs)
+        model: Any = AutoModelForCausalLM.from_pretrained(self.cfg.model_dir, **kwargs)
         if plan.precision != "int4" and torch.cuda.is_available():
             model = model.to(f"cuda:{self._dist.local_rank}")
         targets = list(self.cfg.targets) or list(self._profile.lora_targets)
@@ -259,7 +265,7 @@ class Trainer:
         return model
 
     def _batches(self, epoch: int) -> list[list[dict[str, Any]]]:
-        from tuner.data import collate, encode_examples
+        from tuner.data import encode_examples
 
         profile = self._profile
         examples = self._examples
@@ -286,7 +292,8 @@ class Trainer:
         model = self._load_model()
         if self._dist.world_size > 1:
             model = torch.nn.parallel.DistributedDataParallel(
-                model, device_ids=[self._dist.local_rank] if torch.cuda.is_available() else None,
+                model,
+                device_ids=[self._dist.local_rank] if torch.cuda.is_available() else None,
                 find_unused_parameters=False,
             )
         trainable = [p for p in model.parameters() if p.requires_grad]
@@ -317,14 +324,14 @@ class Trainer:
                     optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
                     self.result.steps += 1
-                    self.result.losses.append(float(loss))
+                    self.result.losses.append(float(loss.detach()))
                     if torch.cuda.is_available():
                         peak = torch.cuda.max_memory_allocated() / 2**30
                         self.result.vram_peak_gb = max(self.result.vram_peak_gb, peak)
                     self.emit(
                         {
                             "step": self.result.steps - 1,
-                            "loss": float(loss),
+                            "loss": float(loss.detach()),
                             "lr": self.cfg.lr,
                             "tokens": self.result.tokens_seen,
                             "vram_peak_gb": round(self.result.vram_peak_gb, 2),

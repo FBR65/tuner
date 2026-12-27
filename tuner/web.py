@@ -178,13 +178,15 @@ def create_app(sandbox: Path | None = None) -> FastAPI:
         bus = RunBus()
         runs[run_id] = bus
         if req.kind == "fake":
+
             def fake() -> None:
                 for step in range(req.steps):
-                    bus.emit({"step": step, "loss": 2.0 * (0.99 ** step), "vram_peak_gb": 1.0})
+                    bus.emit({"step": step, "loss": 2.0 * (0.99**step), "vram_peak_gb": 1.0})
                 bus.close()
 
             threading.Thread(target=fake, daemon=True).start()
         elif req.kind == "train":
+
             def real() -> None:
                 from tuner.train import TrainConfig, Trainer
 

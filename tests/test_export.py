@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 import pytest
@@ -49,16 +48,18 @@ def test_zero_rank_is_rejected():
 
 
 def test_adapter_meta_roundtrip(tmp_path: Path):
-    meta = AdapterMeta(base_hash="abc123", base_model="Qwen/Qwen3-0.6B", rank=16, alpha=32,
-                       targets=("q_proj", "v_proj"))
+    meta = AdapterMeta(
+        base_hash="abc123", base_model="Qwen/Qwen3-0.6B", rank=16, alpha=32, targets=("q_proj", "v_proj")
+    )
     path = meta.write(tmp_path)
     loaded = AdapterMeta.read(path)
     assert loaded == meta
 
 
 def test_adapter_for_other_base_is_refused(tmp_path: Path):
-    meta = AdapterMeta(base_hash="abc123", base_model="Qwen/Qwen3-0.6B", rank=16, alpha=32,
-                       targets=("q_proj",))
+    meta = AdapterMeta(
+        base_hash="abc123", base_model="Qwen/Qwen3-0.6B", rank=16, alpha=32, targets=("q_proj",)
+    )
     path = meta.write(tmp_path)
     with pytest.raises(UnsupportedBase, match="abc123"):
         AdapterMeta.ensure_compatible(path, current_base_hash="def456")
