@@ -23,9 +23,7 @@ TEXT_SUFFIXES = {".py", ".md", ".toml", ".json", ".jsonl", ".txt", ".html", ".ym
 
 
 def main() -> int:
-    files = subprocess.run(
-        ["git", "ls-files"], capture_output=True, text=True, check=True
-    ).stdout.split()
+    files = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split()
     hits: list[str] = []
     for name in files:
         if name in ALLOW or Path(name).suffix not in TEXT_SUFFIXES:

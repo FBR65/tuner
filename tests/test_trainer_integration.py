@@ -28,9 +28,13 @@ def build_tiny_model(dst: Path) -> Path:
     model.save_pretrained(dst)
     tok.save_pretrained(dst)
     (dst / "tokenizer_config.json").write_text(
-        json.dumps({**json.loads((dst / "tokenizer_config.json").read_text()),
-                    "chat_template": "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
-                                     "{% if add_generation_prompt %}<|assistant|>{% endif %}"})
+        json.dumps(
+            {
+                **json.loads((dst / "tokenizer_config.json").read_text()),
+                "chat_template": "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
+                "{% if add_generation_prompt %}<|assistant|>{% endif %}",
+            }
+        )
     )
     return dst
 
@@ -38,15 +42,29 @@ def build_tiny_model(dst: Path) -> Path:
 def test_trainer_runs_and_saves_adapter(tmp_path: Path):
     model_dir = build_tiny_model(tmp_path / "tiny")
     data = tmp_path / "d.jsonl"
-    rows = [{"messages": [{"role": "user", "content": "Wer bist du?"},
-                          {"role": "assistant", "content": "Hohoho!"}]} for _ in range(3)]
+    rows = [
+        {
+            "messages": [
+                {"role": "user", "content": "Wer bist du?"},
+                {"role": "assistant", "content": "Hohoho!"},
+            ]
+        }
+        for _ in range(3)
+    ]
     data.write_text("\n".join(json.dumps(r) for r in rows))
 
     from tuner.train import TrainConfig, Trainer
 
     events = []
-    cfg = TrainConfig(model_dir=str(model_dir), data_path=str(data), out_dir=str(tmp_path / "run"),
-                      steps=2, batch=1, seq_len=64, lr=1e-3)
+    cfg = TrainConfig(
+        model_dir=str(model_dir),
+        data_path=str(data),
+        out_dir=str(tmp_path / "run"),
+        steps=2,
+        batch=1,
+        seq_len=64,
+        lr=1e-3,
+    )
     trainer = Trainer(cfg, emit=events.append)
     pre = trainer.preflight()
     assert pre["plan"]["strategy"] in {"single", "single_qlora", "ddp_qlora"}
@@ -60,11 +78,15 @@ def test_trainer_runs_and_saves_adapter(tmp_path: Path):
 def test_preflight_blocks_bad_dataset(tmp_path: Path):
     model_dir = build_tiny_model(tmp_path / "tiny2")
     data = tmp_path / "bad.jsonl"
-    data.write_text(json.dumps({"messages": [{"role": "user", "content": "hi"},
-                                             {"role": "assistant", "content": ""}]}))
+    data.write_text(
+        json.dumps({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}]})
+    )
     from tuner.train import TrainConfig, Trainer
 
-    trainer = Trainer(TrainConfig(model_dir=str(model_dir), data_path=str(data),
-                                  out_dir=str(tmp_path / "run2"), steps=1, seq_len=64))
+    trainer = Trainer(
+        TrainConfig(
+            model_dir=str(model_dir), data_path=str(data), out_dir=str(tmp_path / "run2"), steps=1, seq_len=64
+        )
+    )
     with pytest.raises(ValueError, match="blocked|answer"):
         trainer.preflight()

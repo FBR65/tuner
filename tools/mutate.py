@@ -24,7 +24,7 @@ MUTANTS = [
     (
         "padding: collate pads to a fixed 2048 instead of the batch maximum",
         "tuner/data.py",
-        "max_len = max(len(s[\"input_ids\"]) for s in samples)",
+        'max_len = max(len(s["input_ids"]) for s in samples)',
         "max_len = 2048",
         "tests/test_data.py::test_collate_pads_to_batch_max_not_global",
     ),
@@ -73,7 +73,9 @@ def main() -> int:
         target = ROOT / path
         original = target.read_text()
         if original.count(old) != 1:
-            print(f"[MUTANT INVALID] {name}: pattern found {original.count(old)}x, expected 1", file=sys.stderr)
+            print(
+                f"[MUTANT INVALID] {name}: pattern found {original.count(old)}x, expected 1", file=sys.stderr
+            )
             survivors += 1
             continue
         target.write_text(original.replace(old, new))
