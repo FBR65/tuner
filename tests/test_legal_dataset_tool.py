@@ -273,3 +273,221 @@ def test_tool_does_not_import_tuner_torch_or_transformers():
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
 
     assert proc.returncode == 0, proc.stderr
+
+
+def http_error(url, code, headers=None):
+    return urllib.error.HTTPError(url, code, "boom", headers or {}, None)
+
+
+def test_api_gives_up_after_retryable_errors(tmp_path):
+    calls, sleeps = [], []
+
+    def opener(req, timeout):
+        calls.append(req.full_url)
+        raise http_error(req.full_url, 503)
+
+    api = legal.LegalAPI(cache_dir=None, opener=opener, sleep=sleeps.append, retries=1)
+
+    with pytest.raises(RuntimeError, match="503"):
+        api.get_json("/v1/z")
+    assert len(calls) == 2
+    assert len(sleeps) == 1
+
+
+def test_api_does_not_retry_404(tmp_path):
+    sleeps = []
+
+    def opener(req, timeout):
+        raise http_error(req.full_url, 404)
+
+    api = legal.LegalAPI(cache_dir=tmp_path, opener=opener, sleep=sleeps.append, retries=3)
+
+    with pytest.raises(urllib.error.HTTPError):
+        api.get_json("/v1/z")
+    assert sleeps == []
+
+
+def test_api_retries_connection_errors(tmp_path):
+    calls = []
+
+    def opener(req, timeout):
+        calls.append(req.full_url)
+        if len(calls) == 1:
+            raise urllib.error.URLError("offline")
+        return Response(b'{"ok": 3}')
+
+    api = legal.LegalAPI(cache_dir=None, opener=opener, sleep=lambda _: None, retries=1)
+
+    assert api.get_json("/v1/z") == {"ok": 3}
+    assert len(calls) == 2
+
+
+def test_retry_after_with_garbage_header_uses_default():
+    exc = http_error("https://x", 429, {"Retry-After": "soon"})
+
+    assert legal._retry_after(exc, default=2.0) == 2.0
+
+
+def test_no_cache_means_no_cache_files(tmp_path):
+    calls = []
+
+    def opener(req, timeout):
+        calls.append(req.full_url)
+        return Response(b"{}")
+
+    api = legal.LegalAPI(cache_dir=None, opener=opener)
+    api.get_json("/v1/z")
+    api.get_json("/v1/z")
+
+    assert len(calls) == 2
+    assert not list(tmp_path.iterdir())
+
+
+def test_collection_pages_and_unwraps_items():
+    pages = {
+        0: {"member": [{"item": {"n": 1}}, {"n": 2}], "view": {"next": "/v1/x?pageIndex=1"}},
+        1: {"member": [{"item": {"n": 3}}], "view": {"next": None}},
+    }
+    api = legal.LegalAPI(cache_dir=None)
+    calls = []
+
+    def fake_get_json(path, **params):
+        calls.append(params)
+        return pages[params["pageIndex"]]
+
+    api.get_json = fake_get_json  # type: ignore[method-assign]
+
+    assert api.collection("/x", {"q": "a"}, pages=5) == [{"n": 1}, {"n": 2}, {"n": 3}]
+    assert [c["pageIndex"] for c in calls] == [0, 1]
+
+
+def test_api_keeps_absolute_urls():
+    assert legal.LegalAPI().url("https://example.org/a") == "https://example.org/a"
+
+
+def test_main_writes_empty_dataset_and_returns_nonzero(tmp_path):
+    code = legal.main(["--out", str(tmp_path), "--decisions", "0", "--legislation", "0", "--no-cache"])
+
+    assert code == 1
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["counts"]["rows"] == 0
+
+
+class BrokenAPI(FakeAPI):
+    def __init__(self):
+        super().__init__()
+        self.fail = None
+
+    def get_json(self, path, **params):
+        if path == "/rechtsprechung/KORE1":
+            raise RuntimeError("down")
+        if path == "/rechtsprechung/KORE2":
+            return {"dokumentNummer": "KORE2"}
+        if self.fail == "bad-xml":
+            raise AssertionError("unexpected")
+        return super().get_json(path, **params)
+
+
+def test_builder_counts_fetch_and_no_text_drops(tmp_path):
+    report = legal.build_legal_dataset(tmp_path, decisions=2, legislation=0, api=BrokenAPI())
+
+    assert report.decisions == 0
+    assert report.dropped.get("fetch_error") == 1
+    assert report.dropped.get("no_text") == 1
+
+
+class BadXmlAPI(FakeAPI):
+    def get_bytes(self, path, **params):
+        return b"<not xml"
+
+
+class NoXmlAPI(FakeAPI):
+    def collection(self, path, params=None, pages=1, size=100):
+        return [{"legislationIdentifier": "eli/none"}]
+
+    def get_json(self, path, **params):
+        return {"encoding": [{"contentUrl": "/v1/x.zip", "encodingFormat": "application/zip"}]}
+
+    def get_bytes(self, path, **params):
+        raise AssertionError("no xml to fetch")
+
+
+def test_builder_counts_bad_xml_and_missing_encoding(tmp_path):
+    bad = legal.build_legal_dataset(tmp_path / "bad", decisions=0, legislation=1, api=BadXmlAPI())
+    none = legal.build_legal_dataset(tmp_path / "none", decisions=0, legislation=1, api=NoXmlAPI())
+
+    assert bad.dropped.get("fetch_error") == 1
+    assert none.dropped.get("no_xml") == 1
+
+
+def test_builder_uses_xml_encoding_from_search_item(tmp_path):
+    class DirectXmlAPI(FakeAPI):
+        def collection(self, path, params=None, pages=1, size=100):
+            return [
+                {
+                    "legislationIdentifier": "eli/x",
+                    "name": "Testverordnung",
+                    "abbreviation": "TestV",
+                    "encoding": [{"contentUrl": "/v1/x.xml", "encodingFormat": "application/xml"}],
+                }
+            ]
+
+    report = legal.build_legal_dataset(tmp_path, decisions=0, legislation=1, min_chars=10, api=DirectXmlAPI())
+
+    assert report.legislation == 1
+    assert report.rows > 0
+
+
+def test_pack_chunks_rejects_nonpositive_size():
+    with pytest.raises(ValueError, match="positive"):
+        legal.pack_chunks("Text", 0)
+
+
+def test_pack_chunks_flushes_before_a_long_paragraph():
+    chunks = legal.pack_chunks("kurz\n\n" + "B" * 120, 60)
+
+    assert chunks[0] == "kurz"
+    assert all(len(chunk) <= 60 for chunk in chunks)
+
+
+def test_split_long_packs_pieces_across_sentences():
+    chunks = legal.pack_chunks("aaaa bbbb. cccc dddd.", 10)
+
+    assert chunks == ["aaaa bbbb.", "cccc dddd."]
+
+
+def test_legislation_header_without_abbreviation():
+    assert legal._legislation_header("Nur Name", "") == "Nur Name"
+
+
+class EmptyXmlAPI(FakeAPI):
+    def get_bytes(self, path, **params):
+        return b"<akomaNtoso><act><body/></act></akomaNtoso>"
+
+
+class MissingEncodingAPI(FakeAPI):
+    def collection(self, path, params=None, pages=1, size=100):
+        return [{"legislationIdentifier": "eli/none"}]
+
+    def get_json(self, path, **params):
+        raise RuntimeError("metadata down")
+
+
+def test_builder_handles_xml_without_articles_and_metadata_failure(tmp_path):
+    empty = legal.build_legal_dataset(tmp_path / "empty", decisions=0, legislation=1, api=EmptyXmlAPI())
+    missing = legal.build_legal_dataset(
+        tmp_path / "missing", decisions=0, legislation=1, api=MissingEncodingAPI()
+    )
+
+    assert empty.dropped.get("no_text") == 1
+    assert missing.dropped.get("no_xml") == 1
+
+
+def test_throttle_waits_between_requests():
+    sleeps = []
+    api = legal.LegalAPI(min_interval=1.0, sleep=sleeps.append)
+    api._last_request = legal.time.monotonic() + 10
+
+    api._throttle()
+
+    assert sleeps and sleeps[0] > 1

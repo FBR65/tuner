@@ -25,8 +25,10 @@ MUTANTS = [
     (
         "chunking: size limit widened by 50 (truncation at training time)",
         "tools/legal_dataset.py",
-        '        candidate = f"{current}\\n\\n{paragraph}" if current else paragraph\n        if len(candidate) <= size:',
-        '        candidate = f"{current}\\n\\n{paragraph}" if current else paragraph\n        if len(candidate) <= size + 50:',
+        '        candidate = f"{current}\\n\\n{paragraph}" if current else paragraph\n'
+        "        if len(candidate) <= size:",
+        '        candidate = f"{current}\\n\\n{paragraph}" if current else paragraph\n'
+        "        if len(candidate) <= size + 50:",
         f"{TEST}::test_paragraph_packing_respects_size",
     ),
     (
@@ -39,7 +41,8 @@ MUTANTS = [
     (
         "split: every row lands in train (eval measures training data)",
         "tools/legal_dataset.py",
-        "    n_eval = max(1, math.floor(len(ordered) * eval_ratio)) if len(ordered) > 1 and eval_ratio > 0 else 0",
+        "    n_eval = max(1, math.floor(len(ordered) * eval_ratio))"
+        " if len(ordered) > 1 and eval_ratio > 0 else 0",
         "    n_eval = 0",
         f"{TEST}::test_build_writes_completion_rows_split_and_manifest",
     ),
