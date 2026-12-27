@@ -528,3 +528,57 @@ dokumentiert (fünf konkrete API-Aufrufe inkl. Query-Parameter und Fallback-Pfad
   nicht.
 - **Personenbezug:** Gerichtsentscheidungen sind öffentlich, enthalten aber Namen/Sachverhalte.
   Vor Veröffentlichung eines trainierten Modells ist eine Prüfung nötig.
+
+---
+
+# Nachtrag (Rev. 11) — Rechtssprach-Korpus auf Granite 3.1 MoE 1B
+
+**Quellzustand:** `c36542d` · **173 Tests**, Coverage **72 %**, **12/12 Mutanten**, `make gauntlet` Exit 0.
+
+## 29. Datensatz (Werkzeug des Nutzers, unverändert genutzt)
+
+`tools/legal_dataset.py` gegen die Bundes-Testphase-API, Cache warm:
+
+```
+40 Entscheidungen + 8 Gesetze → 1.079 Zeilen (918 train / 161 eval)
+verworfen: duplicate 17, too_short 10
+Format: prompt/completion (Fortsetzungstext, kein Chat)
+```
+
+## 30. Neue Messung: Holdout-Loss statt Textvergleich
+
+Für Stil-/Sprachkorpora ist exact match sinnlos. Neu in `tuner.evaluate.holdout_loss` (und
+`tuner eval --loss`): maskierte Cross-Entropy auf **ungesehenen** Zeilen, mit Perplexity.
+Tests: endlich, deterministisch, leere Antworten werden abgelehnt.
+
+```
+Granite 3.1 1B-A400M, seq 512, 80 Eval-Zeilen (31.281 Antwort-Tokens)
+base  : loss 2,0970 · ppl 8,14
+tuned : loss 1,7522 · ppl 5,77
+delta : -0,3448
+```
+Training: 300 Schritte, 918 Zeilen, Loss 2,23 → 1,49, VRAM-Peak **5,72 GB**, 70 s.
+
+Interpretation: Das Modell sagt ungesehenen juristischen Text um **30 % besser** vorher. Das ist
+Sprachstil, nicht Rechtswissen.
+
+## 31. Qualitative Probe — und der Haken
+
+Prompt: `BGH, Urteil vom 2026-12-15 – VIII ZR 152/24\nEntscheidungsgründe\n\n`
+
+- Basis: „1. Die Klägerin hat die Beschwerde der Klägerin gegen die Entscheidung des Amtsgerichts in Hamm…"
+- Tuned: „Diese Regelung ist nicht in der Lage, die Einhaltung von den gesetzlichen Anforderungen an das
+  Verfahren zu erfüllen. Denn es wird im Wesentlichkeitsfeld des § 37 Absatz 8 Satz 1 Nr. 1 BGB
+  (vgl. auch Senatsurteile vom 9. Juni 2° und vom 10…"
+
+Der Ton sitzt („Senatsurteile vom …", „§ … Absatz … BGB"), aber die **Zitate sind erfunden** — genau der
+Fehlermodus, den ich vorher angekündigt habe. Ein 1B-Modell lernt die Form der Zitation, nicht ihre
+Richtigkeit. Konsequenz für den Einsatz: Zitate nur aus Retrieval, nie aus den Gewichten; im Training
+Citation-Tokens maskieren, wenn Rechtsberatung das Ziel wäre.
+
+## 32. Prozessfehler, den ich korrigiert habe
+
+Der erste Vorher/Nachher-Vergleich war **ungültig**: `PeftModel.from_pretrained(base, …)` injiziert die
+Adapter in dasselbe Objekt, also generierte auch „base" mit Adapter — beide Ausgaben waren identisch.
+Erst mit zwei getrennten Modellinstanzen (Basismodell generieren, freigeben, dann Adapter laden) zeigt
+sich der Unterschied. Lehre: Vorher/Nachher braucht zwei unabhängig geladene Modelle.

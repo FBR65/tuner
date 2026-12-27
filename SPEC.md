@@ -1,6 +1,6 @@
 # SPEC — „tuner": lokales Auto-Finetuning beliebiger Decoder-LLMs
 
-Status: **freigegeben (Rev. 8)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
+Status: **freigegeben (Rev. 11)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
 Vorbild-UI: https://pro.byhand.ai/workflow/fine-tune-santa · Fachliche Basis: PDFs Teil 1–3 (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF-Export)
 
 ## 1. Ziel
@@ -365,3 +365,12 @@ Quelle: `https://testphase.rechtsinformationen.bund.de/v1` (Rechtsprechung + Leg
   `eval.jsonl`, `manifest.json` (Filter, Dokumentliste, Zähler, SHA-256 je Datei, Lizenzhinweis).
 - Lizenz: Die Testphase-API hat noch keine Nutzungsbedingungen (erwartet 2028); das Manifest
   schreibt das fest, statt eine Lizenz zu erfinden.
+
+## 12. Revision 11 — Stil-Korpora und Rechtssprache
+
+- Neue Kennzahl `holdout_loss` (maskierte CE auf ungesehenen Zeilen + Perplexity) und
+  `tuner eval --loss`: die richtige Messung für Sprach-/Stilkorpusse, wo exact match sinnlos ist.
+- Rechtssprach-Korpus aus `tools/legal_dataset.py` (Fortsetzungsformat, 918/161) auf Granite 3.1
+  MoE 1B: Holdout-Loss 2,097 → 1,752 (ppl 8,14 → 5,77), VRAM 5,72 GB.
+- Grenze dokumentiert: Zitate werden erfunden; für Rechtsberatung sind Zitate aus Retrieval zu beziehen,
+  nicht aus Gewichten.
