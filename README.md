@@ -19,6 +19,21 @@ uv run python -m tuner chat --model Qwen/Qwen3-0.6B --adapter runs/santa/adapter
 make serve                                            # Web-UI: http://127.0.0.1:8000
 ```
 
+## Datensätze bauen
+
+```bash
+uv run python -m tuner dataset from-csv   --input sms.csv  --out data/all.jsonl --keys betrag,kategorie
+uv run python -m tuner dataset from-logs  --input tickets.jsonl --out data/logs.jsonl
+uv run python -m tuner dataset from-docs  --input handbuch.pdf  --out data/docs.jsonl \
+  --base-url https://api.example.com/v1 --teacher-model gpt-x --max-cost 3.00 --questions 2
+uv run python -m tuner dataset augment    --input data/all.jsonl --out data/aug.jsonl \
+  --variants 2 --base-url ... --teacher-model ... --max-cost 1.00
+uv run python -m tuner dataset split      --input data/all.jsonl --out data/train.jsonl \
+  --eval-out data/eval.jsonl --eval-ratio 0.15
+```
+
+Jeder Lauf schreibt einen Report: geschrieben, verworfen mit Grund, Kosten, Cache-Treffer.
+
 ## Was es kann
 
 | Fähigkeit | Kommando / Modul |

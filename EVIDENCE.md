@@ -332,3 +332,64 @@ transformers injizierten Helfer nicht → `UndefinedError`. Jetzt werden `strfti
 Die Grenze aus Rev. 7 bleibt korrekt: OLMoE hat 13,8 GB fused Experten, Granite 2,67 GB. `all_experts`
 ist damit keine Frage des Codes mehr, sondern der Modellgröße. Empfehlung im README: für echte
 MoE-Trainingsläufe auf 8 GB ist Granite 3.1 1B-A400M das Referenzmodell.
+
+---
+
+# Nachtrag (Rev. 9) — Datensatz-Erzeugung
+
+**Quellzustand:** `fe0807e` · **137 Tests**, Coverage **72 %**, **12/12 Mutanten**, `make gauntlet` Exit 0.
+
+## 20. Was gebaut wurde
+
+`tuner dataset` mit vier Generatoren und einem Split, alle mit Report (`written`, `dropped` + Gründe,
+Kosten, Usage, Provenienz):
+
+| Generator | Verhalten |
+|---|---|
+| `from-docs` | Chunking (≤ size inkl. Overlap), Teacher liefert JSON-Paare, **Belegprüfung gegen den Chunk** (Token-Overlap ≥ 0,6), Judge-Filter, Near-Dup |
+| `from-csv` | Prompt-Template + Zielschlüssel, Typkonvertierung (`12.50` → 12.5), leere Ziele werden verworfen |
+| `from-logs` | JSONL/JSON, Rollen-Normalisierung (`human`/`gpt`/`from`) , kaputte Zeilen gezählt |
+| `augment` | Varianten der User-Turns, Antwort bleibt, Judge-Filter, Near-Dup-Ausschluss |
+| `split` | deterministisch per Hash über den User-Text, leakage-sicher, feste Eval-Anzahl |
+
+Gemeinsame Regeln: kein Teacher-Lauf ohne `--max-cost`, Response-Cache, unparsebares Judge-Urteil ist
+ein Fehler (und >20 % davon bricht ab).
+
+## 21. Echter Durchlauf (ohne API-Key, mit echten Daten)
+
+```
+from-csv   data/demo/sms_big.csv (64 Zeilen) → 64 geschrieben, 0 verworfen
+from-logs  data/demo/tickets.jsonl           → 2 geschrieben, 1 verworfen (malformed)
+split      64 → 52 train / 12 eval
+train      Qwen3-0.6B, 80 Schritte, seq 384, batch 2
+           Loss 1,95 → 1,4e-5, VRAM-Peak 2,01 GB, Adapter runs/sms/adapter
+eval       12 Beispiele, keys=betrag,kategorie,haendler
+           tuned: 12/12 Datensätze exakt · base: 0/12
+           gepaarter Bootstrap: +1,000 [+1,000, +1,000] n=12 significant
+```
+
+Damit ist die Kette Datensatz → Training → Messung einmal vollständig mit Zahlen belegt.
+
+## 22. Vier Bugs, die dieser Block gefunden hat
+
+1. **`from-csv` Default-Prompt crashte** (`KeyError: 'fields'`): `str.format` kollidierte mit den
+   Platzhaltern `{fields}`/`{keys}`. Jetzt werden Zeilenfelder zuerst ersetzt, dann die Sonderplatzhalter.
+2. **ChatSession stoppte nicht am Turn-Ende.** Das Modell generierte nach der (korrekten) JSON-Antwort
+   weiter (`"…"}"  {"…"}"`), weil nur `eos_token` als Stop-Token gesetzt war, nicht `<|im_end|>`.
+   Jetzt werden `<|im_end|>`, `<|end_of_text|>`, `<|eot_id|>` mitgegeben.
+3. **`parse_json_answer` nahm „erste bis letzte Klammer"** und scheiterte an wiederholter Ausgabe.
+   Jetzt wird das erste **balancierte** Objekt gesucht (mit String-/Escape-Behandlung).
+4. **`tuner eval --keys` verglich exact match statt Felder.** Ergebnis war „+0.000, nicht signifikant",
+   obwohl das Modell 12/12 Felder korrekt lieferte. Der Bootstrap nutzt jetzt die Feld-Korrektheit pro
+   Beispiel — dieselbe Messung, andere (richtige) Kennzahl.
+
+Zusätzlich zwei Testerwartungen an die eigene Spec angepasst: `augment` verlangt `max_cost_usd`
+(Spec: kein bezahlter Lauf ohne Limit) und ein systematisch unparsebares Judge-Urteil bricht ab,
+statt still zu nullen.
+
+## 23. Was weiterhin offen ist
+
+- `from-docs` und `augment` sind mit einem Fake-Teacher getestet; ein echter Lauf braucht den
+  OpenAI-kompatiblen Endpunkt (kein Key in dieser Umgebung). Kostenpfad, Cache und Judge-Abbruch sind
+  aber genau die Stellen, die die Tests abdecken.
+- Der CSV-Datensatz ist synthetisch (64 Zeilen) — er belegt die Kette, nicht die Modellqualität.
