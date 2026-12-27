@@ -1,0 +1,3 @@
+{"messages":[{"role":"human","content":"Mein Paket ist nicht angekommen. Was kann ich tun?"},{"role":"gpt","content":"Bitte nenne mir die Sendungsnummer, dann pruefe ich den Status."}]}
+{"conversation":[{"from":"user","value":"Ich moechte mein Abo kuendigen."},{"from":"assistant","value":"Gern. Soll die Kuendigung zum naechsten Monat wirksam werden?"}]}
+{"role":"","content":"kaputt"}

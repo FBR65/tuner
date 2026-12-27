@@ -32,14 +32,43 @@ def parse_json_answer(text: str) -> dict[str, Any] | None:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        start, end = raw.find("{"), raw.rfind("}")
-        if start == -1 or end <= start:
-            return None
-        try:
-            data = json.loads(raw[start : end + 1])
-        except json.JSONDecodeError:
+        data = _first_json_object(raw)
+        if data is None:
             return None
     return data if isinstance(data, dict) else None
+
+
+def _first_json_object(text: str) -> dict[str, Any] | None:
+    """First complete {...} block, ignoring whatever the model appended afterwards."""
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        in_string = False
+        escaped = False
+        for i in range(start, len(text)):
+            char = text[i]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        parsed = json.loads(text[start : i + 1])
+                    except json.JSONDecodeError:
+                        break
+                    return parsed if isinstance(parsed, dict) else None
+        start = text.find("{", start + 1)
+    return None
 
 
 def _value_equal(a: Any, b: Any) -> bool:
@@ -84,6 +113,18 @@ def exact_match_rate(preds: Sequence[str], refs: Sequence[str]) -> float:
         return 0.0
     hits = sum(1 for p, r in zip(preds, refs, strict=True) if _norm(p) == _norm(r))
     return hits / len(preds)
+
+
+def record_scores(preds: Sequence[str], refs: Sequence[dict[str, Any]], keys: Sequence[str]) -> list[float]:
+    """1.0 per example when every requested field matches, 0.0 otherwise."""
+    scores: list[float] = []
+    for pred, ref in zip(preds, refs, strict=True):
+        data = parse_json_answer(pred)
+        ok = data is not None and all(
+            key in data and key in ref and _value_equal(data[key], ref[key]) for key in keys
+        )
+        scores.append(1.0 if ok else 0.0)
+    return scores
 
 
 def paired_bootstrap(
@@ -216,6 +257,7 @@ def run_eval(
             for p, r, b, t in zip(prompts, refs, base_out, tuned_out, strict=True)
         ],
     )
+    refs_json: list[dict[str, Any]] = []
     if keys:
         refs_json = [parse_json_answer(r) or {} for r in refs]
         report.field = {
@@ -226,8 +268,13 @@ def run_eval(
             "parsed": field_accuracy(tuned_out, refs_json, keys)["parsed"],
             "n": len(examples),
         }
-    pair_tuned = [1.0 if _norm(t) == _norm(r) else 0.0 for t, r in zip(tuned_out, refs, strict=True)]
-    pair_base = [1.0 if _norm(b) == _norm(r) else 0.0 for b, r in zip(base_out, refs, strict=True)]
+    if keys:
+        refs_json = [parse_json_answer(r) or {} for r in refs]
+        pair_tuned = record_scores(tuned_out, refs_json, keys)
+        pair_base = record_scores(base_out, refs_json, keys)
+    else:
+        pair_tuned = [1.0 if _norm(t) == _norm(r) else 0.0 for t, r in zip(tuned_out, refs, strict=True)]
+        pair_base = [1.0 if _norm(b) == _norm(r) else 0.0 for b, r in zip(base_out, refs, strict=True)]
     report.comparison = paired_bootstrap(pair_tuned, pair_base)
     report.comparison["exact_match_base"] = match_base
     return report

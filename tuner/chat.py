@@ -70,12 +70,19 @@ class ChatSession:
         self._load()
         prompt = render_prompt(self._tokenizer, text, system)
         inputs = self._tokenizer(prompt, return_tensors="pt").to(self._model.device)
+        stop_ids = {self._tokenizer.eos_token_id}
+        for token in ("<|im_end|>", "<|end_of_text|>", "<|eot_id|>"):
+            tid = self._tokenizer.convert_tokens_to_ids(token)
+            if isinstance(tid, int) and tid >= 0:
+                stop_ids.add(tid)
         with torch.no_grad():
             out = self._model.generate(
                 **inputs,
                 max_new_tokens=max_new_tokens or self.max_new_tokens,
                 do_sample=False,
                 pad_token_id=self._tokenizer.pad_token_id or self._tokenizer.eos_token_id,
+                # chat templates end turns with their own marker, not with eos_token
+                eos_token_id=sorted(i for i in stop_ids if isinstance(i, int)),
             )
         new_tokens = out[0][inputs["input_ids"].shape[1] :]
         return self._tokenizer.decode(new_tokens, skip_special_tokens=True).strip()

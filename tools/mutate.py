@@ -78,6 +78,20 @@ MUTANTS = [
         "tests/test_train_unit.py::test_expert_offload_combination_is_refused",
     ),
     (
+        "dataset: grounding check removed (hallucinated answers get in)",
+        "tuner/dataset.py",
+        "                if not grounded:",
+        "                if False:",
+        "tests/test_dataset.py::test_from_docs_drops_ungrounded_and_filters_by_judge",
+    ),
+    (
+        "dataset: split puts every row in train (silent eval on training data)",
+        "tuner/dataset.py",
+        "    n_eval = max(1, math.floor(len(ordered) * eval_ratio)) if len(ordered) > 1 else 0",
+        "    n_eval = 0",
+        "tests/test_dataset.py::test_split_is_deterministic_and_leakage_free",
+    ),
+    (
         "sampler: rank stride ignored, every rank sees the whole dataset",
         "tuner/train.py",
         "return order[rank::world_size]",

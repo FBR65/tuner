@@ -320,3 +320,24 @@ Für den echten Einsatz: Teacher per `openai://`-Endpoint (dann immer `response`
 - Chat-Template-Helfer von transformers (`strftime_now`, `raise_exception`) stehen im Renderer bereit.
 - Beleg: `all_experts` auf Granite 3.1 1B-A400M trainiert real auf 8 GB (6,36 GB Peak),
   Adapter enthält 96 Experten-Tensoren. OLMoE bleibt mit 13,8 GB die dokumentierte Hardware-Grenze.
+
+## 11. Revision 9 — Datensatz-Erzeugung (beauftragt)
+
+Bisher erzeugte das System nur Antworten zu gelieferten Prompts. Neu: `tuner dataset` baut Datensätze
+aus Rohmaterial, mit Kostenkontrolle, Provenienz und Judge-Filter.
+
+| Generator | Eingabe | Ausgabe | Prüfungen |
+|---|---|---|---|
+| `from-docs` | PDF/TXT/MD | chat-Paare pro Chunk | Antwort muss im Chunk belegbar sein (Token-Overlap ≥ 0.6), sonst `ungrounded` |
+| `from-csv` | CSV/TSV + Prompt-Template | prompt/completion mit JSON-Ziel | leere Zielwerte, Typkonvertierung, Duplikate |
+| `from-logs` | JSONL/JSON mit Rollen | chat-Paare | Rollen-Normalisierung, leere Turns, Mindestlänge |
+| `augment` | bestehender Datensatz | Varianten der User-Turns | Semantik-Drift: Judge ≥ Schwelle, Near-Dup-Ausschluss |
+
+Gemeinsame Regeln:
+- **Kosten:** ohne `--max-cost` startet kein Teacher-Lauf; Preflight schätzt und verweigert bei Überschreitung.
+- **Cache:** identischer Prompt ⇒ kein zweiter Call (über `tuner.distill.Teacher`).
+- **Judge-Filter:** jedes Beispiel wird 0–5 bewertet; unter Schwelle ⇒ verworfen und gezählt.
+  Unparsebares Urteil wird gezählt; >20 % unparsebar ⇒ Abbruch (Template-Drift), kein stilles Nullen.
+- **Dedup:** normalisiert exakt + Near-Dup (Token-Jaccard ≥ 0.9).
+- **Split:** deterministisch per Hash über den User-Text; gleiche Frage landet nie in beiden Splits.
+- **Report:** `written`, `dropped` mit Gründen, `cost_usd`, `usage`, `provenance`.

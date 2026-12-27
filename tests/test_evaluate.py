@@ -124,3 +124,13 @@ def test_run_eval_wires_base_and_tuned_without_loading_models(tmp_path):
     assert rep.exact_match == 1.0
     assert rep.field["exact_record"] == 1.0
     assert rep.comparison["mean_diff"] == 1.0
+
+
+def test_parse_json_answer_takes_first_object_when_model_repeats():
+    raw = '{"betrag": 52.49, "haendler": "Lidl"}"  {"betrag": 52.49, "haendler": "Lidl"}'
+    assert parse_json_answer(raw) == {"betrag": 52.49, "haendler": "Lidl"}
+
+
+def test_parse_json_answer_handles_nested_and_escaped_braces():
+    raw = r'prefix {"a": {"b": "}"}, "c": "x\"y"} suffix {"d": 1}'
+    assert parse_json_answer(raw) == {"a": {"b": "}"}, "c": 'x"y'}

@@ -1,0 +1,2 @@
+{"messages": [{"role": "user", "content": "Mein Paket ist nicht angekommen. Was kann ich tun?"}, {"role": "assistant", "content": "Bitte nenne mir die Sendungsnummer, dann pruefe ich den Status."}], "source": {"path": "data/demo/tickets.jsonl"}, "provenance": {"generator": "from-logs"}}
+{"messages": [{"role": "user", "content": "Ich moechte mein Abo kuendigen."}, {"role": "assistant", "content": "Gern. Soll die Kuendigung zum naechsten Monat wirksam werden?"}], "source": {"path": "data/demo/tickets.jsonl"}, "provenance": {"generator": "from-logs"}}

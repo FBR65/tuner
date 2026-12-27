@@ -194,6 +194,56 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _teacher_from_args(args: argparse.Namespace):
+    from tuner.distill import Teacher, TeacherConfig
+
+    cfg = TeacherConfig(
+        base_url=args.base_url,
+        model=args.teacher_model,
+        max_cost_usd=args.max_cost,
+        temperature=0.0,
+        max_tokens=600,
+        price_in_per_mtok=args.price_in,
+        price_out_per_mtok=args.price_out,
+    )
+    return Teacher(cfg, cache_path=Path(args.out).with_suffix(".cache.jsonl"))
+
+
+def cmd_dataset(args: argparse.Namespace) -> int:
+    from tuner import dataset
+
+    if args.source == "from-docs":
+        report = dataset.from_docs(
+            args.input,
+            _teacher_from_args(args),
+            args.out,
+            questions_per_chunk=args.questions,
+            judge_threshold=args.judge_threshold,
+            max_cost_usd=args.max_cost,
+        )
+    elif args.source == "from-csv":
+        report = dataset.from_csv(args.input[0], args.prompt, args.keys.split(","), args.out)
+    elif args.source == "from-logs":
+        report = dataset.from_logs(args.input[0], args.out)
+    elif args.source == "augment":
+        report = dataset.augment(
+            args.input[0],
+            _teacher_from_args(args),
+            args.out,
+            variants=args.variants,
+            judge_threshold=args.judge_threshold,
+            max_cost_usd=args.max_cost,
+        )
+    elif args.source == "split":
+        result = dataset.split_dataset(args.input[0], args.out, args.eval_out, args.eval_ratio)
+        _print(result)
+        return 0
+    else:
+        raise SystemExit(f"unknown dataset source {args.source!r}")
+    _print(report.as_dict())
+    return 0
+
+
 def cmd_hardware(args: argparse.Namespace) -> int:
     from tuner.hardware import inventory
 
@@ -207,6 +257,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     uvicorn.run("tuner.web:app", host=args.host, port=args.port, reload=False)
     return 0
+
+
+def dataset_csv_prompt() -> str:
+    return "Extrahiere die Felder als JSON.\nDaten: {fields}\nFelder: {keys}\nAntworte nur mit JSON."
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -302,6 +356,24 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--gguf")
     e.add_argument("--llama-cpp")
     e.set_defaults(func=cmd_export)
+
+    ds = sub.add_parser("dataset", help="build training data from documents, CSV, logs or augmentation")
+    ds.add_argument("source", choices=["from-docs", "from-csv", "from-logs", "augment", "split"])
+    ds.add_argument("--input", nargs="+", required=True)
+    ds.add_argument("--out", required=True)
+    ds.add_argument("--eval-out", help="eval file for source=split")
+    ds.add_argument("--eval-ratio", type=float, default=0.15)
+    ds.add_argument("--prompt", default=dataset_csv_prompt(), help="prompt template for from-csv")
+    ds.add_argument("--keys", default="", help="comma separated target keys for from-csv")
+    ds.add_argument("--questions", type=int, default=2, help="questions per chunk for from-docs")
+    ds.add_argument("--variants", type=int, default=2, help="variants per example for augment")
+    ds.add_argument("--judge-threshold", type=int, default=3)
+    ds.add_argument("--base-url")
+    ds.add_argument("--teacher-model")
+    ds.add_argument("--max-cost", type=float)
+    ds.add_argument("--price-in", type=float, default=0.0)
+    ds.add_argument("--price-out", type=float, default=0.0)
+    ds.set_defaults(func=cmd_dataset)
 
     h = sub.add_parser("hardware", help="show this machine")
     h.set_defaults(func=cmd_hardware)
