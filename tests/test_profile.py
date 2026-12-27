@@ -1,0 +1,180 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from tuner.profile import detect, estimate
+
+QWEN_WEIGHTS = {
+    "model.embed_tokens.weight": [151936, 1024],
+    "model.layers.0.self_attn.q_proj.weight": [1024, 1024],
+    "model.layers.0.self_attn.k_proj.weight": [1024, 1024],
+    "model.layers.0.self_attn.v_proj.weight": [1024, 1024],
+    "model.layers.0.self_attn.o_proj.weight": [1024, 1024],
+    "model.layers.0.mlp.gate_proj.weight": [3072, 1024],
+    "model.layers.0.mlp.up_proj.weight": [3072, 1024],
+    "model.layers.0.mlp.down_proj.weight": [1024, 3072],
+    "model.norm.weight": [1024],
+    "lm_head.weight": [151936, 1024],
+}
+
+GEMMA_WEIGHTS = {
+    "model.embed_tokens.weight": [262144, 1152],
+    "model.layers.0.self_attn.q_proj.weight": [1152, 1152],
+    "model.layers.0.self_attn.k_proj.weight": [256, 1152],
+    "model.layers.0.self_attn.v_proj.weight": [256, 1152],
+    "model.layers.0.self_attn.o_proj.weight": [1152, 1152],
+    "model.layers.0.mlp.gate_proj.weight": [6912, 1152],
+    "model.layers.0.mlp.up_proj.weight": [6912, 1152],
+    "model.layers.0.mlp.down_proj.weight": [1152, 6912],
+    "lm_head.weight": [262144, 1152],
+}
+
+MOE_WEIGHTS = {
+    "model.embed_tokens.weight": [32000, 2048],
+    "model.layers.0.self_attn.q_proj.weight": [2048, 2048],
+    "model.layers.0.self_attn.k_proj.weight": [512, 2048],
+    "model.layers.0.self_attn.v_proj.weight": [512, 2048],
+    "model.layers.0.self_attn.o_proj.weight": [2048, 2048],
+    "model.layers.0.mlp.gate.weight": [64, 2048],
+    "model.layers.0.mlp.experts.0.gate_proj.weight": [1024, 2048],
+    "model.layers.0.mlp.experts.0.up_proj.weight": [1024, 2048],
+    "model.layers.0.mlp.experts.0.down_proj.weight": [2048, 1024],
+    "model.layers.0.mlp.experts.63.down_proj.weight": [2048, 1024],
+    "lm_head.weight": [32000, 2048],
+}
+
+GPT2_WEIGHTS = {
+    "transformer.wte.weight": [50257, 768],
+    "transformer.h.0.attn.c_attn.weight": [2304, 768],
+    "transformer.h.0.attn.c_proj.weight": [768, 768],
+    "transformer.h.0.mlp.c_fc.weight": [3072, 768],
+    "transformer.h.0.mlp.c_proj.weight": [768, 3072],
+    "lm_head.weight": [50257, 768],
+}
+
+
+def make_model(tmp_path: Path, config: dict, weights: dict, chat_template=None, name="m") -> Path:
+    d = tmp_path / name
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps(config))
+    (d / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": 1}, "weight_map": {k: "model.safetensors" for k in weights}})
+    )
+    shapes = {k: v for k, v in weights.items()}
+    (d / "weight_shapes.json").write_text(json.dumps(shapes))
+    if chat_template is not None:
+        (d / "tokenizer_config.json").write_text(json.dumps({"chat_template": chat_template}))
+    (d / "tokenizer.json").write_text("{}")
+    return d
+
+
+QWEN_CFG = {
+    "architectures": ["Qwen3ForCausalLM"],
+    "hidden_size": 1024,
+    "num_hidden_layers": 28,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "intermediate_size": 3072,
+    "tie_word_embeddings": True,
+    "vocab_size": 151936,
+}
+
+GEMMA_CFG = {
+    "architectures": ["Gemma3ForCausalLM"],
+    "text_config": {
+        "hidden_size": 1152,
+        "num_hidden_layers": 26,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 1,
+        "head_dim": 256,
+        "intermediate_size": 6912,
+    },
+    "vision_config": {"hidden_size": 768},
+    "tie_word_embeddings": True,
+}
+
+MOE_CFG = {
+    "architectures": ["OlmoeForCausalLM"],
+    "hidden_size": 2048,
+    "num_hidden_layers": 16,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 4,
+    "num_experts": 64,
+    "num_experts_per_tok": 8,
+    "moe_intermediate_size": 1024,
+}
+
+GPT2_CFG = {"architectures": ["GPT2LMHeadModel"], "n_embd": 768, "n_layer": 12, "n_head": 12}
+
+
+def test_qwen_targets_from_real_weight_names(tmp_path):
+    p = detect(make_model(tmp_path, QWEN_CFG, QWEN_WEIGHTS, chat_template="{{ messages }}"))
+    assert p.arch == "qwen3"
+    assert "q_proj" in p.lora_targets and "down_proj" in p.lora_targets
+    assert "embed_tokens" not in p.lora_targets
+    assert "lm_head" not in p.lora_targets
+    assert p.attention == "gqa"
+    assert p.n_kv_heads == 8 and p.n_heads == 16
+    assert p.has_chat_template is True
+    assert p.is_moe is False
+
+
+def test_arch_name_does_not_decide_targets(tmp_path):
+    """GPT-2-style names must be found without a whitelist entry for 'gpt2'."""
+    p = detect(make_model(tmp_path, GPT2_CFG, GPT2_WEIGHTS))
+    assert set(p.lora_targets) >= {"c_attn", "c_proj", "c_fc"}
+    assert "wte" not in p.lora_targets
+
+
+def test_missing_template_disables_chat_mode(tmp_path):
+    p = detect(make_model(tmp_path, QWEN_CFG, QWEN_WEIGHTS))
+    assert p.has_chat_template is False
+    assert p.chat_template is None
+    assert p.default_dataset_format == "completion"
+
+
+def test_gemma_multimodal_is_flagged_and_blocked(tmp_path):
+    p = detect(make_model(tmp_path, GEMMA_CFG, GEMMA_WEIGHTS))
+    assert p.arch.startswith("gemma3")
+    assert p.modality == "image-text"
+    assert p.processor_available is True
+    with pytest.raises(ValueError, match="multimodal|Bild|modality"):
+        p.require_trainable()
+
+
+def test_moe_default_is_shared_attention(tmp_path):
+    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS, chat_template="{{ messages }}"))
+    assert p.is_moe is True
+    assert p.moe_experts == 64
+    assert p.moe_strategy == "shared_attention"
+    assert not any("experts." in t for t in p.lora_targets)
+    assert p.moe_note
+
+
+def test_moe_all_experts_adds_expert_targets(tmp_path):
+    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS), moe_strategy="all_experts")
+    assert any("experts." in t for t in p.lora_targets)
+    assert p.moe_note
+
+
+def test_moe_router_strategy_warns(tmp_path):
+    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS), moe_strategy="router")
+    assert any("routing" in w.lower() for w in p.warnings)
+
+
+def test_estimate_marks_moe_active_vs_total(tmp_path):
+    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS))
+    e = estimate(p, seq_len=1024)
+    assert e.params_b > 1.0
+    assert e.is_moe is True
+
+
+def test_base_hash_is_stable_and_content_based(tmp_path):
+    d = make_model(tmp_path, QWEN_CFG, QWEN_WEIGHTS)
+    h1 = detect(d).base_hash
+    h2 = detect(d).base_hash
+    assert h1 == h2 and len(h1) == 16
+    (d / "config.json").write_text(json.dumps({**QWEN_CFG, "hidden_size": 2048}))
+    assert detect(d).base_hash != h1
