@@ -75,6 +75,15 @@ def test_chunks_respect_size_and_lose_no_content(sentences):
     assert "".join(chunks).replace(" ", "") == text.replace(" ", "")
 
 
+def test_paragraph_packing_respects_size():
+    text = "\n\n".join(["A" * 30, "B" * 30, "C" * 30])
+
+    chunks = legal.pack_chunks(text, 80)
+
+    assert all(len(chunk) <= 80 for chunk in chunks)
+    assert len(chunks) == 2  # A+B fit, C does not
+
+
 def test_chunks_split_long_unpunctuated_text():
     chunks = legal.pack_chunks("A" * 250, 100)
 
