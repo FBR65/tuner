@@ -66,6 +66,9 @@ def _jinja_render(template: str, messages: list[dict[str, str]], add_generation_
 
         env = Environment(autoescape=False)
         env.filters.setdefault("tojson", lambda v: _json_dumps(v))
+        # helpers that transformers injects when it renders templates (Granite uses strftime_now)
+        env.globals["strftime_now"] = lambda fmt="%Y-%m-%d": _now().strftime(fmt)
+        env.globals["raise_exception"] = _raise_template_error
         return env.from_string(template).render(
             messages=messages,
             add_generation_prompt=add_generation_prompt,
@@ -84,6 +87,16 @@ def _json_dumps(value: Any) -> str:
     import json
 
     return json.dumps(value, ensure_ascii=False)
+
+
+def _now() -> Any:
+    from datetime import datetime
+
+    return datetime.now()
+
+
+def _raise_template_error(message: str) -> Any:
+    raise ValueError(f"chat template error: {message}")
 
 
 def _fallback_marker_render(messages: list[dict[str, str]]) -> str:

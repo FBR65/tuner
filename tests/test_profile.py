@@ -251,3 +251,62 @@ def test_expert_pattern_uses_the_real_path(tmp_path):
     p = detect(d, moe_strategy="all_experts")
     assert "block_sparse_moe.experts.*.w1" in p.lora_targets
     assert "block_sparse_moe.experts.*.w3" in p.lora_targets
+
+
+GRANITE_CFG = {
+    "architectures": ["GraniteMoeForCausalLM"],
+    "model_type": "granitemoe",
+    "hidden_size": 1024,
+    "num_hidden_layers": 24,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 8,
+    "num_local_experts": 32,
+    "num_experts_per_tok": 8,
+    "intermediate_size": 512,
+    "vocab_size": 49155,
+}
+
+
+def test_granite_style_fused_experts_are_found_by_shape_not_name(tmp_path):
+    """Granite-MoE names its fused tensors input_linear/output_linear - no 'experts' substring."""
+    d = tmp_path / "granite"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps(GRANITE_CFG))
+    p = detect(d, moe_strategy="all_experts")
+    assert p.fused_expert_params, "3-D expert tensors must be found without a name convention"
+    assert any("gate_up_proj" in n for n in p.fused_expert_params)
+    assert all(not n.startswith("layers.") for n in p.fused_expert_params)  # layer-independent suffix
+    assert p.moe_experts == 32
+    assert 1.0 < p.params_b < 2.0
+
+
+def test_param_count_does_not_double_count_layers(tmp_path):
+    """All layers present in the checkpoint must not be added twice (real Granite bug)."""
+    d = tmp_path / "granite-full"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({**GRANITE_CFG, "num_hidden_layers": 2}))
+    shapes = {"model.embed_tokens.weight": [100, 1024], "lm_head.weight": [100, 1024]}
+    for layer in range(2):
+        shapes[f"model.layers.{layer}.block_sparse_moe.input_linear.weight"] = [32, 1024, 1024]
+        shapes[f"model.layers.{layer}.block_sparse_moe.output_linear.weight"] = [32, 1024, 512]
+        shapes[f"model.layers.{layer}.self_attn.q_proj.weight"] = [1024, 1024]
+    (d / "weight_shapes.json").write_text(json.dumps(shapes))
+    expected = sum((v[0] * v[1] * (v[2] if len(v) > 2 else 1)) for v in shapes.values()) / 1e9
+    p = detect(d)
+    assert abs(p.params_b - expected) < 0.01, (p.params_b, expected)
+
+
+def test_active_params_use_the_routing_ratio(tmp_path):
+    d = tmp_path / "granite-active"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({**GRANITE_CFG, "num_hidden_layers": 1}))
+    shapes = {
+        "model.embed_tokens.weight": [100, 1024],
+        "model.layers.0.block_sparse_moe.input_linear.weight": [32, 1024, 1024],
+        "model.layers.0.block_sparse_moe.output_linear.weight": [32, 1024, 512],
+        "model.layers.0.self_attn.q_proj.weight": [1024, 1024],
+    }
+    (d / "weight_shapes.json").write_text(json.dumps(shapes))
+    p = detect(d)
+    # 8 of 32 experts active -> experts shrink to a quarter, backbone stays
+    assert 0.0 < p.active_params_b < p.params_b * 0.6

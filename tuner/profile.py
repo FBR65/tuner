@@ -134,7 +134,8 @@ def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
-def _safetensors_shapes(path: Path) -> dict[str, list[int]]:
+def _safetensors_shapes(path: Path | str) -> dict[str, list[int]]:
+    path = Path(path)
     with path.open("rb") as fh:
         raw = fh.read(8)
         if len(raw) < 8:
@@ -235,7 +236,9 @@ def probe_model(model_dir: str | Path, max_params_b: float = 400.0) -> ModelProb
     names: list[str] = []
     specs: list[tuple[int, int, int]] = []
     for name, param in model.named_parameters():
-        if "experts" in name and param.dim() == 3:
+        # A 3-D parameter in a decoder LLM is a fused expert tensor. Naming it after "experts"
+        # would miss Granite-MoE (input_linear/output_linear) and DeepSeek-style layouts.
+        if param.dim() == 3 and "embed" not in name:
             suffix = name.split(".layers.", 1)[-1]
             suffix = suffix.split(".", 1)[1] if suffix[0].isdigit() and "." in suffix else suffix
             if suffix not in names:
@@ -286,16 +289,20 @@ def _count_params(shapes: dict[str, list[int]], cfg: dict[str, Any]) -> tuple[fl
     if index_meta and shapes:
         return _count_from_index(index_meta, cfg)
     if shapes:
+        import re as _re
+
+        any_layer = _re.compile(r"\.(?:layers|h)\.\d+\.")
         layer_keys = [k for k in shapes if ".layers.0." in k or ".h.0." in k]
         if layer_keys:
             layer_sum = sum(_numel(shapes[k]) for k in layer_keys)
-            non_layer = sum(_numel(v) for k, v in shapes.items() if k not in layer_keys)
+            # everything that is *not* part of any transformer block belongs to the backbone
+            non_layer = sum(_numel(v) for k, v in shapes.items() if not any_layer.search(k))
             total = layer_sum * layers + non_layer
         else:
             total = sum(_numel(v) for v in shapes.values())
         if total > 0:
             active: float = float(total)
-            if int(tc.get("num_experts", 1) or 1) > 1:
+            if int(tc.get("num_experts") or tc.get("num_local_experts") or 1) > 1:
                 active = float(_moe_active(shapes, cfg, layers, total))
             return total / 1e9, active / 1e9
     return _count_params_from_config(cfg)
@@ -310,8 +317,8 @@ def _count_params_from_config(cfg: dict[str, Any]) -> tuple[float, float]:
     n_heads = int(tc.get("num_attention_heads", tc.get("n_head", 8)) or 8)
     kv = int(tc.get("num_key_value_heads", n_heads) or n_heads)
     head_dim = int(tc.get("head_dim") or hidden // max(1, n_heads))
-    experts = int(tc.get("num_experts", 1) or 1)
-    moe_inter = int(tc.get("moe_intermediate_size", inter) or inter)
+    experts = int(tc.get("num_experts") or tc.get("num_local_experts") or 1)
+    moe_inter = int(tc.get("moe_intermediate_size") or inter)
     attn = hidden * (n_heads * head_dim) + 2 * hidden * (kv * head_dim) + (n_heads * head_dim) * hidden
     ffn = experts * 3 * hidden * moe_inter if experts > 1 else 3 * hidden * inter
     embed = vocab * hidden * (1 if cfg.get("tie_word_embeddings") else 2)
@@ -345,19 +352,22 @@ def _numel(shape: list[int]) -> int:
 
 
 def _moe_active(shapes: dict[str, list[int]], cfg: dict[str, Any], layers: int, total: int) -> float:
+    """Per-token active parameters: total minus the experts that are not routed to."""
     tc = _text_cfg(cfg)
-    per_tok = int(tc.get("num_experts_per_tok", 2) or 2)
-    experts = int(tc.get("num_experts", 1) or 1)
-    expert_numel = sum(_numel(s) for k, s in shapes.items() if ".experts." in k and ".experts.0." in k)
-    if expert_numel and experts:
-        frozen = expert_numel * (experts - per_tok) * layers
+    per_tok = int(tc.get("num_experts_per_tok") or 2)
+    experts = int(tc.get("num_experts") or tc.get("num_local_experts") or 1)
+    if experts <= 1:
+        return total
+    fused = [shape for shape in shapes.values() if len(shape) == 3]
+    if fused:
+        # shapes already cover every layer; multiplying by depth again would double count
+        frozen = sum(_numel(shape) for shape in fused) * (experts - per_tok) / experts
         return float(max(total * 0.01, total - frozen))
-    moe_inter = int(tc.get("moe_intermediate_size", 0) or 0)
-    hidden = int(tc.get("hidden_size", 1024))
+    moe_inter = int(tc.get("moe_intermediate_size") or tc.get("intermediate_size") or 0)
+    hidden = int(tc.get("hidden_size") or 1024)
     if moe_inter:
-        used = layers * per_tok * 3 * hidden * moe_inter
-        all_experts = layers * experts * 3 * hidden * moe_inter
-        return total - (all_experts - used)
+        frozen = layers * (experts - per_tok) * 3 * hidden * moe_inter
+        return float(max(total * 0.01, total - frozen))
     return total
 
 

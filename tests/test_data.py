@@ -135,3 +135,17 @@ def test_renderer_disables_thinking_when_template_supports_it():
     prompt, answer = render([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}])
     assert "<|think|>" not in prompt
     assert prompt.endswith("<|assistant|>") and answer == "yo"
+
+
+def test_template_helpers_like_transformers_are_available():
+    """Granite's template calls strftime_now(); without it rendering dies."""
+    tpl = (
+        "{% set today = strftime_now('%B %d, %Y') %}[{{ today }}]"
+        "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
+        "{% if add_generation_prompt %}<|assistant|>{% endif %}"
+    )
+    prompt, answer = make_renderer(tpl)(
+        [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]
+    )
+    assert prompt.startswith("[") and prompt.endswith("<|assistant|>")
+    assert "{%" not in prompt and answer == "yo"
