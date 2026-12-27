@@ -49,6 +49,10 @@ Für Aufgaben ohne eindeutige Referenz (Persona, Ton, Zusammenfassungen) bewerte
 Modell die Antwort 0–5 nach festem JSON-Schema. `tuner.distill.judge` erzwingt parsebare Antworten:
 ein unparsebares Urteil ist ein Fehler, keine 0 — sonst sehen kaputte Läufe wie schlechte Modelle aus.
 Vor dem Einsatz kalibrieren: 20 Beispiele selbst bewerten und die Judge-Scores vergleichen.
+Belegt: ein Judge **ohne Quelle** bewertet korrekte Antworten falsch („Zeit ist nicht korrekt", obwohl
+sie im Handbuch steht), und ein zu weicher Prompt vergibt 5/5 an eine reine Denk-Ramme. Für
+dokumentgestützte Daten deshalb `judge_grounded()` (Quelle im Prompt) und eine Formulierung, die
+nicht direkt antwortende Antworten auf ≤2 begrenzt.
 
 ## Was man zusätzlich prüfen sollte (und warum es nicht eingebaut ist)
 

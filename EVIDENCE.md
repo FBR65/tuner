@@ -393,3 +393,60 @@ statt still zu nullen.
   OpenAI-kompatiblen Endpunkt (kein Key in dieser Umgebung). Kostenpfad, Cache und Judge-Abbruch sind
   aber genau die Stellen, die die Tests abdecken.
 - Der CSV-Datensatz ist synthetisch (64 Zeilen) — er belegt die Kette, nicht die Modellqualität.
+
+---
+
+# Nachtrag (Rev. 10) — echter Teacher über llama-swap
+
+**Quellzustand:** `a262682` · **141 Tests**, Coverage **72 %**, **12/12 Mutanten**, `make gauntlet` Exit 0.
+
+## 24. Setup
+
+Teacher: `qwen2.5-7b-instruct` über `http://127.0.0.1:8080/v1` (llama-swap, llama.cpp). Dafür zwei
+Erweiterungen: `--no-auth` (lokale Endpunkte brauchen keinen Key) und `--max-chunks`/`--chunk-size`
+(Kostenkontrolle). Kein Bezahl-Endpunkt, `--max-cost 0` mit Preis 0.
+
+## 25. Echter Datensatz aus einem Dokument
+
+Quelle: `data/demo/handbuch.txt` (Produkthandbuch, 6 Absätze, ~1.400 Zeichen).
+
+```
+from-docs, chunk-size 420, max-chunks 10, questions 2, judge-threshold 3
+→ 12 Paare behalten, 1 verworfen (ungrounded)
+→ 19 Teacher-Requests, 4.212 Prompt- / 984 Completion-Tokens, 21 s
+```
+Beispiele: „Welche Menge Wasser fasst der Wassertank?" → „1,4 Liter"; „Wann darf der Netzstecker
+eingesetzt werden?" → „… erst gesteckt werden, nachdem der Tank eingerastet ist."
+
+## 26. Training und ehrliche Bewertung
+
+```
+train: Qwen3-0.6B, 120 Schritte, seq 256, batch 2 → Loss 8,69 → 8,7e-5, VRAM 1,56 GB
+judge (mit Quelle):  base 5/15  ·  tuned 7/15  (3 Domänenfragen)
+```
+Von Hand gelesen: 1 von 3 Antworten korrekt („15 bar"), 2 falsch (Entkalker-Verhältnis, Fehlercode).
+Das ist das erwartbare Ergebnis von **12 Beispielen** auf einem 0,6B-Modell — Format und Ton sitzen,
+Fakten nur teilweise. Genau deshalb existiert `tuner eval`; hier ist der Judge die einzige Kennzahl,
+weil freie Antworten keinen exact match erlauben.
+
+## 27. Drei Bugs, die der echte Teacher gefunden hat
+
+1. **Judge ohne Quelltext.** Die erste Fassung bewertete Q&A-Paare ohne das Dokument und gab
+   „Zeit ist nicht korrekt" für eine Antwort, die wörtlich im Handbuch stand. Folge: 1 von 5 Paaren
+   behalten. Jetzt `judge_grounded()` mit Quelle im Prompt → 12 Paare. Test:
+   `test_document_judge_sees_the_source`.
+2. **Judge war zu lasch.** Nach dem Quelltext-Fix vergab er 5/5 für eine reine Denk-Ramme ohne Antwort.
+   Prompt geschärft („bewerte nur die ANTWORT; nicht direkt antwortende Antworten höchstens 2") →
+   Basis fiel auf 2/1/2. Das ist Kalibrierung, nicht Kosmetik — und der Grund, warum
+   `docs/QUALITY.md` sie verlangt.
+3. **Urteil mit Prosa danach war unparsebar.** `qwen2.5` liefert ` ```json {"score": …} ``` ` plus
+   Fließtext; `_parse_judgement` nutzte `json.loads` auf dem Ganzen. Jetzt derselbe balancierte
+   Objekt-Parser wie in `evaluate` (Test `test_judge_tolerates_prose_after_the_json`).
+
+Zusätzlich: `--chunk-size` fehlte in der CLI (nur intern vorhanden) — ergänzt.
+
+## 28. Grenze
+
+Der Judge ist auch nach der Schärfung ein Modell, keine Wahrheit: bei 3 Fragen trennt er 5 von 7
+Punkten, das ist eine Tendenz, kein Beweis. Für Entscheidungen bleibt die menschliche Stichprobe
+nötig (`docs/QUALITY.md` §4).

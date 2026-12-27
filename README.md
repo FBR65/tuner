@@ -26,6 +26,10 @@ uv run python -m tuner dataset from-csv   --input sms.csv  --out data/all.jsonl 
 uv run python -m tuner dataset from-logs  --input tickets.jsonl --out data/logs.jsonl
 uv run python -m tuner dataset from-docs  --input handbuch.pdf  --out data/docs.jsonl \
   --base-url https://api.example.com/v1 --teacher-model gpt-x --max-cost 3.00 --questions 2
+# lokaler Teacher (llama-swap / llama.cpp) ohne Key:
+uv run python -m tuner dataset from-docs --input handbuch.txt --out data/hb.jsonl \
+  --base-url http://127.0.0.1:8080/v1 --teacher-model qwen2.5-7b-instruct --no-auth \
+  --max-cost 0 --max-chunks 10 --chunk-size 420
 uv run python -m tuner dataset augment    --input data/all.jsonl --out data/aug.jsonl \
   --variants 2 --base-url ... --teacher-model ... --max-cost 1.00
 uv run python -m tuner dataset split      --input data/all.jsonl --out data/train.jsonl \
