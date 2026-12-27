@@ -25,8 +25,8 @@ MUTANTS = [
     (
         "chunking: size limit widened by 50 (truncation at training time)",
         "tools/legal_dataset.py",
-        "        if len(candidate) <= size:",
-        "        if len(candidate) <= size + 50:",
+        '        candidate = f"{current}\\n\\n{paragraph}" if current else paragraph\n        if len(candidate) <= size:',
+        '        candidate = f"{current}\\n\\n{paragraph}" if current else paragraph\n        if len(candidate) <= size + 50:',
         f"{TEST}::test_chunks_respect_size_and_lose_no_content",
     ),
     (
