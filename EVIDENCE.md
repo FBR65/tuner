@@ -508,6 +508,9 @@ uv run python tools/legal_dataset.py --out data/legal --decisions 40 --legislati
 | Reproduzierbarkeit | zweiter Lauf aus dem Cache auf `/tmp`: identische `corpus.jsonl`/`eval.jsonl`-Hashes (Zeitstempel steht nur im Manifest) |
 | Modell/GPU | keine: reine stdlib-Extraktion, Laufzeit 7 s, 0 VRAM |
 
+Aufrufe, Optionen, Ausgabeformat und HTTP-Verhalten sind vollständig in `tools/README.md`
+dokumentiert (fünf konkrete API-Aufrufe inkl. Query-Parameter und Fallback-Pfad).
+
 ### 29.4 Bekannte Grenzen
 
 - **Lizenz ungeklärt:** Die Testphase-API hat noch keine Nutzungsbedingungen (erwartet 2028). Das

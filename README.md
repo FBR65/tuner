@@ -53,6 +53,7 @@ uv run python -m tuner train --model Qwen/Qwen3-0.6B --data data/legal/train.jso
 
 Ergebnis: `corpus.jsonl`, `train.jsonl`, `eval.jsonl`, `manifest.json` (Filter, Dokumente, SHA-256,
 Lizenzhinweis). Antworten werden gecacht (`.cache/legal/`), 429/5xx werden respektiert.
+Alle API-Aufrufe, Optionen und Formate: **`tools/README.md`**.
 
 ## Was es kann
 
