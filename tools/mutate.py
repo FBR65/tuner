@@ -50,6 +50,20 @@ MUTANTS = [
         "tests/test_hardware.py::test_aggregate_vram_is_not_used_for_fit",
     ),
     (
+        "distill: KL ignores the answer mask",
+        "tuner/logit.py",
+        '    s_t = torch.log_softmax(s[keep] / temperature, dim=-1)',
+        '    s_t = torch.log_softmax(s / temperature, dim=-1)',
+        "tests/test_logit.py::test_masked_positions_contribute_no_gradient",
+    ),
+    (
+        "distill: T^2 scaling dropped",
+        "tuner/logit.py",
+        "return alpha * ce + (1 - alpha) * (temperature**2) * kl",
+        "return alpha * ce + (1 - alpha) * kl",
+        "tests/test_logit.py::test_temperature_squared_scaling_grows_the_kl_term",
+    ),
+    (
         "sampler: rank stride ignored, every rank sees the whole dataset",
         "tuner/train.py",
         "return order[rank::world_size]",
