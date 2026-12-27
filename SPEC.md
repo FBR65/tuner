@@ -1,6 +1,6 @@
 # SPEC — „tuner": lokales Auto-Finetuning beliebiger Decoder-LLMs
 
-Status: **freigegeben (Rev. 11)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
+Status: **freigegeben (Rev. 12)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
 Vorbild-UI: https://pro.byhand.ai/workflow/fine-tune-santa · Fachliche Basis: PDFs Teil 1–3 (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF-Export)
 
 ## 1. Ziel
@@ -374,3 +374,11 @@ Quelle: `https://testphase.rechtsinformationen.bund.de/v1` (Rechtsprechung + Leg
   MoE 1B: Holdout-Loss 2,097 → 1,752 (ppl 8,14 → 5,77), VRAM 5,72 GB.
 - Grenze dokumentiert: Zitate werden erfunden; für Rechtsberatung sind Zitate aus Retrieval zu beziehen,
   nicht aus Gewichten.
+
+## 13. Revision 12 — Export-Kontrolle (beauftragt)
+
+`tuner eval --gguf <url>` vergleicht drei Pfade auf **demselben** Satz mit **einem** Prompt-String:
+Basis (Transformers), Adapter (Transformers+PEFT), GGUF (llama.cpp `/completion` oder
+`/v1/completions`, roher Prompt, `temperature=0`). Kennzahlen: exact match, Feld-Genauigkeit,
+gepaarter Bootstrap GGUF-gegen-Adapter und Adapter-gegen-Basis. Toleranz (`--tolerance`, Default 0,02)
+wird **berichtet, nicht durchgesetzt** — kleine Eval-Sets vertragen keinen harten Abbruch.

@@ -169,7 +169,17 @@ uv run python -m tuner eval --model ... --adapter runs/x/adapter \
 
 # Stil-/Sprachkorpus: Holdout-Loss und Perplexity auf ungesehenen Zeilen
 uv run python -m tuner eval --model ... --adapter runs/x/adapter --data data/legal/eval.jsonl --loss
+
+# Export-Kontrolle: Basis vs. Adapter vs. GGUF auf demselben Satz
+uv run python -m tuner eval --model Qwen/Qwen3-0.6B --adapter runs/x/adapter \
+  --data data/eval.jsonl --keys betrag,kategorie \
+  --gguf http://127.0.0.1:8080/completion --gguf-model mein-modell
 ```
+
+Die Export-Kontrolle rendert die Prompts **einmal** und schickt denselben String an alle drei Pfade
+(Transformers, Adapter, llama.cpp-GGUF) mit identischem Greedy-Decoding. Sie meldet den gepaarten
+Unterschied und ob er innerhalb der Toleranz liegt — **sie blockiert den Export nicht**. Gemessen:
+f16-GGUF 12/12 gegenüber Adapter 12/12 (Delta 0,000) bei der SMS-Extraktion.
 
 Beispiel (Granite 3.1 1B MoE, Rechtssprach-Korpus, 300 Schritte): Holdout-Loss 2,097 → 1,752
 (Perplexity 8,14 → 5,77). Beispiel (Qwen3-0.6B, SMS-Extraktion, 80 Schritte): Feld-Genauigkeit

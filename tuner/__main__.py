@@ -141,32 +141,79 @@ def cmd_distill(args: argparse.Namespace) -> int:
 def cmd_eval(args: argparse.Namespace) -> int:
     from tuner.evaluate import holdout_loss, run_eval
 
+    keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
+
+    if args.gguf:
+        from tuner.data import load_jsonl
+        from tuner.gguf_eval import (
+            HFCompleter,
+            LlamaCppCompleter,
+            compare_paths,
+            references,
+            render_prompts,
+            write_report,
+        )
+
+        rows = load_jsonl(args.data)
+        if args.limit:
+            rows = rows[: args.limit]
+        prompts = render_prompts(rows, args.model)
+        refs = references(rows)
+        n_predict = args.max_new_tokens
+
+        path_answers: dict[str, list[str]] = {}
+        hf_base = HFCompleter(args.model, max_new_tokens=n_predict)
+        path_answers["base"] = [hf_base.complete(p) for p in prompts]
+        hf_base.release()
+        if args.adapter:
+            hf_tuned = HFCompleter(args.model, adapter=args.adapter, max_new_tokens=n_predict)
+            path_answers["adapter"] = [hf_tuned.complete(p) for p in prompts]
+            hf_tuned.release()
+        else:
+            path_answers["adapter"] = path_answers["base"]
+        server = LlamaCppCompleter(args.gguf, n_predict=n_predict, model=args.gguf_model)
+        path_answers["gguf"] = [server.complete(p) for p in prompts]
+
+        report = compare_paths(
+            prompts,
+            refs,
+            base=path_answers["base"],
+            adapter=path_answers["adapter"],
+            gguf=path_answers["gguf"],
+            keys=keys,
+            tolerance=args.tolerance,
+        )
+        print(report.summary())
+        out = write_report(report, args.out)
+        print(f"report: {out}")
+        return 0
+
     if args.loss:
-        base = holdout_loss(args.model, args.data, adapter=None, seq_len=args.seq_len, limit=args.limit)
+        base_loss = holdout_loss(args.model, args.data, adapter=None, seq_len=args.seq_len, limit=args.limit)
         print(
-            f"base holdout loss: {base['loss']:.4f} (ppl {base['perplexity']:.2f}, {base['tokens']} tokens)"
+            f"base holdout loss: {base_loss['loss']:.4f} "
+            f"(ppl {base_loss['perplexity']:.2f}, {base_loss['tokens']} tokens)"
         )
         if args.adapter:
-            tuned = holdout_loss(
+            tuned_loss = holdout_loss(
                 args.model, args.data, adapter=args.adapter, seq_len=args.seq_len, limit=args.limit
             )
             print(
-                f"tuned holdout loss: {tuned['loss']:.4f} "
-                f"(ppl {tuned['perplexity']:.2f}, {tuned['tokens']} tokens)"
+                f"tuned holdout loss: {tuned_loss['loss']:.4f} "
+                f"(ppl {tuned_loss['perplexity']:.2f}, {tuned_loss['tokens']} tokens)"
             )
-            print(f"delta: {tuned['loss'] - base['loss']:+.4f}")
+            print(f"delta: {tuned_loss['loss'] - base_loss['loss']:+.4f}")
         return 0
 
-    keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
-    report = run_eval(
+    eval_report = run_eval(
         model_dir=args.model,
         data_path=args.data,
         adapter=args.adapter,
         keys=keys,
         limit=args.limit,
     )
-    print(report.summary())
-    out = report.write(args.out)
+    print(eval_report.summary())
+    out = eval_report.write(args.out)
     print(f"report: {out}")
     return 0
 
@@ -359,6 +406,10 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--data", required=True)
     ev.add_argument("--keys", help="comma separated JSON keys for field accuracy, e.g. betrag,kategorie")
     ev.add_argument("--loss", action="store_true", help="holdout loss/perplexity instead of generation")
+    ev.add_argument("--gguf", help="llama.cpp base URL; compares base vs adapter vs GGUF")
+    ev.add_argument("--gguf-model", help="model name for llama-swap routing")
+    ev.add_argument("--tolerance", type=float, default=0.02, help="report threshold, never blocks")
+    ev.add_argument("--max-new-tokens", type=int, default=128)
     ev.add_argument("--seq-len", type=int, default=512)
     ev.add_argument("--limit", type=int)
     ev.add_argument("--out", default="runs/eval/report.json")
