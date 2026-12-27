@@ -341,3 +341,26 @@ Gemeinsame Regeln:
 - **Dedup:** normalisiert exakt + Near-Dup (Token-Jaccard ≥ 0.9).
 - **Split:** deterministisch per Hash über den User-Text; gleiche Frage landet nie in beiden Splits.
 - **Report:** `written`, `dropped` mit Gründen, `cost_usd`, `usage`, `provenance`.
+
+## 12. Revision 10 — Rechtssprach-Korpus aus der Bundes-API (beauftragt)
+
+Ziel: ein Datensatz zum Training von Rechtssprache, **ohne Modell und ohne GPU** bei der Erzeugung.
+Quelle: `https://testphase.rechtsinformationen.bund.de/v1` (Rechtsprechung + Legislation).
+
+- Neuer Generator `tuner dataset from-legal --out DIR`; kein Teacher, kein Judge, keine Kosten,
+  kein Tokenizer. Nur stdlib (`urllib`, `json`, `xml.etree`, `hashlib`).
+- Abruf: Suche über `/rechtsprechung` (Filter `court`, `dateFrom`, `dateTo`, `searchTerm`) und
+  `/legislation` (`mostRelevantOn`), Volltexte je Dokument über JSON bzw. LegalDocML-XML.
+  Antworten werden per URL-Hash gecacht (`.cache/legal/`), 429 ⇒ `Retry-After`, 5xx ⇒ Backoff.
+- Extraktion: Entscheidungen aus den strukturierten Feldern (`leitsatz`, `tenor`, `tatbestand`,
+  `entscheidungsgruende`, `gruende`, `abweichendeMeinung`); Normen aus `article`-Elementen
+  (`num` + `heading` + Text), Marker/Fußnoten werden verworfen.
+- Ausgabeformat: **`completion`** (`prompt` = Zitatkopf + Abschnitt, `completion` = Text-Chunk).
+  Bewusst kein `chat`: Chat setzt ein modellspezifisches Template voraus; `completion` funktioniert
+  für jedes Decoder-Modell, auch ohne Chat-Template.
+- Chunks ≤ `--chunk-size` (Default 1200), satzgrenzenbewusst, keine Überlappung; Fragmente
+  < `--min-chars` werden verworfen. Dedup über normalisierten Text-Hash.
+- Split deterministisch per Hash (Default 15 % Eval), Dateien `corpus.jsonl`, `train.jsonl`,
+  `eval.jsonl`, `manifest.json` (Filter, Dokumentliste, Zähler, SHA-256 je Datei, Lizenzhinweis).
+- Lizenz: Die Testphase-API hat noch keine Nutzungsbedingungen (erwartet 2028); das Manifest
+  schreibt das fest, statt eine Lizenz zu erfinden.
