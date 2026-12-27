@@ -8,7 +8,10 @@ from tuner.data import (
     validate,
 )
 
-TEMPLATE = "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}<|assistant|>"
+TEMPLATE = (
+    "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
+    "{% if add_generation_prompt %}<|assistant|>{% endif %}"
+)
 
 EXAMPLES = [
     {"messages": [{"role": "user", "content": "Who are you?"}, {"role": "assistant", "content": "Ho ho ho!"}]},
@@ -107,3 +110,15 @@ def test_renderer_returns_prompt_and_answer_split():
     assert prompt.endswith("<|assistant|>")
     assert answer == "yo"
     assert "<|user|>hi" in prompt
+
+
+def test_renderer_disables_thinking_when_template_supports_it():
+    tpl = (
+        "{% if enable_thinking %}<|think|>{% endif %}"
+        "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
+        "{% if add_generation_prompt %}<|assistant|>{% endif %}"
+    )
+    render = make_renderer(tpl)
+    prompt, answer = render([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}])
+    assert "<|think|>" not in prompt
+    assert prompt.endswith("<|assistant|>") and answer == "yo"

@@ -59,7 +59,7 @@ class Report:
         }
 
 
-def _jinja_render(template: str, messages: list[dict[str, str]]) -> str:
+def _jinja_render(template: str, messages: list[dict[str, str]], add_generation_prompt: bool = False) -> str:
     try:
         from jinja2 import Environment
 
@@ -67,9 +67,13 @@ def _jinja_render(template: str, messages: list[dict[str, str]]) -> str:
         env.filters.setdefault("tojson", lambda v: _json_dumps(v))
         return env.from_string(template).render(
             messages=messages,
-            add_generation_prompt=False,
+            add_generation_prompt=add_generation_prompt,
             bos_token="",
             eos_token="",
+            # Deliberately NOT passing enable_thinking: in Qwen3's template `enable_thinking=false`
+            # renders an *empty* think block, and other families use the opposite convention.
+            # Not defining it means "whatever this template does by default" - which is also what
+            # inference does when nobody sets it, so training and serving stay identical.
         )
     except ImportError:  # pragma: no cover - jinja2 ships with transformers
         return "".join(f"<|{m['role']}|>{m['content']}" for m in messages)
@@ -88,8 +92,9 @@ def _fallback_marker_render(messages: list[dict[str, str]]) -> str:
 def make_renderer(chat_template: str | None) -> Render:
     """Return `render(messages) -> (prompt, answer)`.
 
-    The prompt is produced by rendering the conversation with an *empty* final assistant turn,
-    which is exactly what a generation prompt looks like for real chat templates.
+    The prompt is the conversation without the final answer, rendered with
+    `add_generation_prompt=True` - exactly how the model sees it at inference time. Rendering an
+    empty assistant turn instead would produce a *closed* turn (and, on Qwen3, a ` think` block).
     """
 
     def render(messages: list[dict[str, str]]) -> tuple[str, str]:
@@ -99,11 +104,11 @@ def make_renderer(chat_template: str | None) -> Render:
         if last.get("role") != "assistant":
             raise ValueError("conversation must end with an assistant turn")
         answer = last.get("content", "")
-        head = [*messages[:-1], {"role": "assistant", "content": ""}]
+        head = list(messages[:-1])
         if chat_template:
-            prompt = _jinja_render(chat_template, head)
+            prompt = _jinja_render(chat_template, head, add_generation_prompt=True)
         else:
-            prompt = _fallback_marker_render(head)
+            prompt = _fallback_marker_render(head) + "<|assistant|>"
         return prompt, answer
 
     return render

@@ -271,8 +271,28 @@ def _base_hash(model_dir: Path, files: tuple[str, ...] = ("config.json", "tokeni
     return h.hexdigest()[:16]
 
 
-def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> ModelProfile:
+def resolve_model_dir(model_dir: str | Path) -> Path:
+    """Local directory, or a HF repo id which is downloaded once and then cached."""
     d = Path(model_dir)
+    if d.exists():
+        return d
+    if "/" not in str(model_dir):
+        raise FileNotFoundError(f"{model_dir!r} is neither a local directory nor a HF repo id (owner/name)")
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as exc:  # pragma: no cover
+        raise FileNotFoundError(f"{model_dir!r} is not local and huggingface_hub is missing") from exc
+    try:
+        return Path(snapshot_download(repo_id=str(model_dir)))
+    except Exception as exc:
+        hint = ""
+        if "gated" in str(exc).lower() or "401" in str(exc):
+            hint = " This repo is gated: accept the license on huggingface.co and set HF_TOKEN."
+        raise FileNotFoundError(f"cannot resolve {model_dir!r}: {exc}.{hint}") from exc
+
+
+def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> ModelProfile:
+    d = resolve_model_dir(model_dir)
     if not (d / "config.json").exists():
         raise FileNotFoundError(f"{d} has no config.json - not a HF model directory")
     cfg = _read_json(d / "config.json")
