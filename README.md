@@ -31,7 +31,7 @@ make serve                                            # Web-UI: http://127.0.0.1
 | Response-Destillation + Judge über OpenAI-kompatiblen Endpunkt | `tuner distill` |
 | Bewertung: exact match, Feld-Genauigkeit, gepaarter Bootstrap | `tuner eval --keys a,b` |
 | Merge → GGUF → llama-swap-Eintrag | `tuner export --merge DIR --gguf x.gguf --llama-cpp ~/llama.cpp` |
-| MoE: Erkennung, Default `shared_attention`, `all_experts`/`router` mit Warnung | `--moe-strategy` |
+| MoE: Erkennung, Default `shared_attention`; `all_experts` auch für fused Experten (PEFT `target_parameters`, braucht ~14 GB VRAM bei OLMoE) | `--moe-strategy` |
 
 ## Grenzen (bewusst)
 

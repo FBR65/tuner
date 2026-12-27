@@ -227,3 +227,56 @@ menschliche Stichproben sind nicht automatisierbar, Perplexity auf Holdout ist n
 - MoE-**Training** auf echten MoE-Gewichten (Hardware-Grenze, s. o.).
 - GGUF-Qualität jenseits einer Stichprobe (eine Completion, keine Messreihe).
 - Echte Multi-GPU-/Multi-Node-Skalierung (unverändert: nur gloo-Simulation + Planer-Tests).
+
+---
+
+# Nachtrag (Rev. 7) — `all_experts` auf fused MoE
+
+**Quellzustand:** `b7654cd` · **120 Tests**, Coverage **70 %**, **10/10 Mutanten**, `make gauntlet` Exit 0.
+
+## 14. Was gebaut wurde
+
+`probe_model()` instanziiert die Architektur auf dem **meta-Device** (kein RAM, kein Download, keine
+Whitelist) und liefert (a) den Anteil der Parameter in `nn.Linear` — also was bitsandbytes quantisieren
+kann — und (b) Namen und Shapes der fused Experten-Parameter. Für OLMoE real gemessen:
+
+```
+fused_expert_params = ("mlp.experts.gate_up_proj", "mlp.experts.down_proj")
+bnb_quantizable     = 0.054
+```
+
+Der Trainer baut daraus `LoraConfig(target_parameters=[...])`. PEFT wendet LoRA dann **blockweise pro
+Experte** an: aus `(E, d, k)` werden `lora_A (E·r, k)` und `lora_B (d, E·r)`, also `E·r·(d+k)` pro
+Schicht — die `r·(d+k)`-Formel aus Teil 1, mal Expertenzahl. Suffix-Matching über alle Layer wurde
+empirisch geprüft (2 Layer → 8 Adapter-Parameter).
+
+Zwei Schutzregeln statt stiller Teil-Läufe:
+1. Nach `get_peft_model` wird geprüft, dass tatsächlich ein Experten-Adapter existiert — sonst `RuntimeError`.
+2. `all_experts` zusammen mit `--allow-cpu-offload` wird mit Begründung verweigert: PEFT adaptiert
+   Parameter in place, Offload hält sie im Host-RAM.
+
+## 15. Nachweise
+
+- `tests/test_trainer_integration.py::test_moe_training_targets_experts_when_asked`: tiny Mixtral
+  (fused `gate_up_proj`/`down_proj`), 2 echte Schritte auf CPU, Adapter gespeichert mit
+  `target_parameters` inkl. Experten, `moe_note` verweist auf `target_parameters`.
+- `tests/test_train_unit.py::test_expert_offload_combination_is_refused`.
+- Neue Mutanten (beide getötet): `target_parameters` entfernt, Offload-Guard entfernt.
+
+**Der erste Mutationslauf hat eine Testlücke gefunden, nicht nur einen Bug:** mein Testumbau war durch
+Ruff-Formatierung nie angekommen, der Test prüfte weiter den alten `shared_attention`-Pfad. Erst nach
+dem Fix tötet der Mutant. Genau dafür gibt es Mutationstests — die Zahl „10/10" ist erst seit diesem
+Lauf aussagekräftig.
+
+## 16. Grenze: auf dieser GPU läuft `all_experts` auf OLMoE nicht
+
+Fused Experten bleiben bf16 (13,8 GB), 4-bit hilft nicht. Zwei Offload-Versuche, beide dokumentiert:
+
+1. `device_map="auto"` → accelerate füllt die GPU bis auf 311 MiB und der nächste Matmul wirft OOM.
+2. Mit GPU-Budget (`max_memory` 55 %) → `RuntimeError: unsupported scalarType` im PEFT-Forward, weil
+   der Parameter im Host-RAM liegt.
+
+Ergebnis: `all_experts` auf OLMoE braucht **~14 GB VRAM** auf einem Gerät (oder FSDP über mehrere
+Geräte mit residenten Experten). Der Planer sagt das vorher mit Zahl, statt in einen OOM zu laufen.
+Ein Lauf auf echten OLMoE-Gewichten ist hier deshalb **nicht** erfolgt — das ist eine Hardware-Grenze,
+keine offene Code-Stelle; der Codepfad ist am gleichen Architekturtyp (fused, tiny) end-to-end belegt.

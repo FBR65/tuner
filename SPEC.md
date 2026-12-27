@@ -1,6 +1,6 @@
 # SPEC — „tuner": lokales Auto-Finetuning beliebiger Decoder-LLMs
 
-Status: **freigegeben (Rev. 6)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
+Status: **freigegeben (Rev. 7)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
 Vorbild-UI: https://pro.byhand.ai/workflow/fine-tune-santa · Fachliche Basis: PDFs Teil 1–3 (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF-Export)
 
 ## 1. Ziel
@@ -298,3 +298,14 @@ Für den echten Einsatz: Teacher per `openai://`-Endpoint (dann immer `response`
    bitsandbytes nicht 4-bit-quantifizierbar. Der Planer rechnet den quantifizierbaren Anteil
    (`bnb_quantizable`) mit und verweigert, statt in einen OOM zu laufen. `all_experts`/`router` werden
    für solche Checkpoints verweigert; ein Experten-Pattern, das nichts trifft, ist ein harter Fehler.
+
+## 9. Revision 7 — `all_experts` für fused MoE (beauftragt)
+
+- `probe_model()` ermittelt auf dem meta-Device ohne Download: quantifizierbaren Parameteranteil und
+  Namen/Shapes fused Experten-Parameter. Keine Architektur-Whitelist.
+- `moe_strategy=all_experts` nutzt für fused Experten PEFT `target_parameters` (LoRA blockweise pro
+  Experte, `E·r·(d+k)`); für Modul-Experten weiterhin `target_modules`.
+- Harte Regeln: Adapter muss nachweislich an mindestens einem Experten hängen, sonst Abbruch;
+  `all_experts` + CPU-Offload wird verweigert (Parameter müssen resident sein).
+- Speicherwahrheit: fused Experten bleiben bf16 → OLMoE `all_experts` braucht ~14 GB VRAM.
+  Der Planer verweigert auf 7,6 GB mit Zahl; kein stiller OOM.
