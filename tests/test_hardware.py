@@ -110,3 +110,22 @@ def test_plan_reports_smallest_device_margin():
     p = plan(est(params_b=0.6, trainable_m=4), hw(8))
     assert 0.0 < p.vram_utilisation <= 1.0
     assert p.estimated_gb > 0
+
+
+def test_fused_experts_cannot_be_quantized():
+    """OLMoE-style fused experts stay bf16, so 4-bit must not be sold as a fit."""
+    moe = est(params_b=7.0, trainable_m=10, seq_len=256, hidden=2048, layers=16, is_moe=True)
+    moe = ModelEstimate(**{**moe.__dict__, "quantizable": 0.02})
+    with pytest.raises(ValueError) as e:
+        plan(moe, hw(8))
+    msg = str(e.value)
+    assert "GB" in msg
+    p = plan(moe, hw(24, 24))
+    assert p.precision in {"int4", "bf16", "fp16"}
+    assert p.world_size == 2
+
+
+def test_quantizable_fraction_reaches_the_planner():
+    full = plan(est(params_b=7.0, trainable_m=10, seq_len=256, hidden=2048, layers=16), hw(8))
+    assert full.precision == "int4"
+    assert full.estimated_gb < 6

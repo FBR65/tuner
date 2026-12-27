@@ -1,0 +1,49 @@
+# tuner
+
+Lokales Auto-Finetuning für beliebige Decoder-LLMs: erkennt selbst, *wie* ein Modell zu tunen ist,
+trainiert auf einer GPU oder über mehrere Knoten, exportiert GGUF für llama.cpp / llama-swap.
+
+Basis: die drei Artikel in diesem Ordner (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF).
+Spec: `SPEC.md` · Nachweise: `EVIDENCE.md` · Qualitätsmessung: `docs/QUALITY.md`
+
+## Los
+
+```bash
+uv sync --group dev
+uv run python -m tuner hardware                       # was ist da?
+uv run python -m tuner inspect --model Qwen/Qwen3-0.6B
+uv run python -m tuner validate --data data/santa.jsonl --model Qwen/Qwen3-0.6B
+uv run python -m tuner train --model Qwen/Qwen3-0.6B --data data/santa.jsonl \
+  --out runs/santa --steps 60 --lr 2e-4 --seq-len 256
+uv run python -m tuner chat --model Qwen/Qwen3-0.6B --adapter runs/santa/adapter --prompt "Wer bist du?"
+make serve                                            # Web-UI: http://127.0.0.1:8000
+```
+
+## Was es kann
+
+| Fähigkeit | Kommando / Modul |
+|---|---|
+| Architektur-, Template- und Zielmodul-Erkennung aus echten Weight-Namen | `tuner inspect` |
+| Plan pro Rank: `single` / `ddp` / `ddp_qlora` / `fsdp`, Multi-Node inkl. Slurm | `tuner plan`, `tuner.hardware`, `tuner.launcher` |
+| Datensatz-Prüfung, die Training blockiert (Leakage, leere Antworten, Template-Mix) | `tuner validate` |
+| QLoRA/LoRA mit Maskierung, dynamischem Padding, Live-Loss | `tuner train` |
+| Logit-Destillation von einem **lokalen** Teacher (gleicher Tokenizer, VRAM-Guard) | `--teacher <dir> --alpha-distill 0.5 --temperature 2` |
+| Response-Destillation + Judge über OpenAI-kompatiblen Endpunkt | `tuner distill` |
+| Bewertung: exact match, Feld-Genauigkeit, gepaarter Bootstrap | `tuner eval --keys a,b` |
+| Merge → GGUF → llama-swap-Eintrag | `tuner export --merge DIR --gguf x.gguf --llama-cpp ~/llama.cpp` |
+| MoE: Erkennung, Default `shared_attention`, `all_experts`/`router` mit Warnung | `--moe-strategy` |
+
+## Grenzen (bewusst)
+
+- Text-only: multimodale Checkpoints werden erkannt und **verweigert**, nicht halb unterstützt.
+- Ein API-Teacher kann keine Logits liefern → `--teacher` muss ein lokales Verzeichnis sein.
+- Multi-Node ist über Rank-Mapping, Launcher-Zeilen und Shared-FS-Probe getestet, nicht auf echter
+  Cluster-Hardware gemessen (siehe `EVIDENCE.md` §7).
+- Der GGUF-Export braucht ein llama.cpp-Checkout (`~/llama.cpp` mit `convert_hf_to_gguf.py`).
+
+## Tests
+
+```bash
+make gauntlet   # lint, types, tests, coverage, 6 Mutanten, pip-audit, Secret-Scan
+make smoke      # echter 60-Schritt-Lauf
+```

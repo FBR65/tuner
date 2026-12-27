@@ -124,3 +124,40 @@ def gguf_export(model_dir: str | Path, out_file: str | Path, llama_cpp_dir: str 
         check=True,
     )
     return out
+
+
+def merge_adapter_to_dir(
+    model_dir: str | Path,
+    adapter_dir: str | Path,
+    out_dir: str | Path,
+    dtype: str = "float16",
+) -> Path:
+    """Bake the LoRA adapter into a full model directory (needed for GGUF conversion)."""
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    from tuner.profile import detect
+
+    AdapterMeta.ensure_compatible(adapter_dir, detect(model_dir).base_hash)
+    torch_dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[dtype]
+    base = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch_dtype, low_cpu_mem_usage=True)
+    merged = PeftModel.from_pretrained(base, str(adapter_dir)).merge_and_unload()
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    merged.save_pretrained(str(out))
+    AutoTokenizer.from_pretrained(model_dir).save_pretrained(str(out))
+    return out
+
+
+def llama_swap_entry(name: str, gguf_path: str | Path, port_var: str = "${PORT}", ctx: int = 4096) -> str:
+    """Ready-to-paste llama-swap model entry (llama-swap drives llama.cpp)."""
+    return (
+        f"  {name}:\n"
+        f"    cmd: >\n"
+        f"      llama-server\n"
+        f"      --port {port_var}\n"
+        f"      -c {ctx}\n"
+        f"      -m {Path(gguf_path)}\n"
+        f"    ttl: 300\n"
+    )

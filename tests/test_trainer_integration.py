@@ -90,3 +90,68 @@ def test_preflight_blocks_bad_dataset(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="blocked|answer"):
         trainer.preflight()
+
+
+def test_moe_training_targets_experts_when_asked(tmp_path: Path):
+    """Real transformers MoE code path: tiny Mixtral, experts as nn.Linear."""
+    from transformers import AutoTokenizer, MixtralConfig, MixtralForCausalLM
+
+    tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-0.6B")
+    cfg = MixtralConfig(
+        vocab_size=len(tok),
+        hidden_size=64,
+        intermediate_size=96,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_local_experts=4,
+        num_experts_per_tok=2,
+        max_position_embeddings=128,
+    )
+    model_dir = tmp_path / "tiny-moe"
+    torch.manual_seed(0)
+    MixtralForCausalLM(cfg).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    tc = json.loads((model_dir / "tokenizer_config.json").read_text())
+    template = "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"
+    (model_dir / "tokenizer_config.json").write_text(json.dumps({**tc, "chat_template": template}))
+
+    from tuner.profile import detect
+
+    shared = detect(model_dir)
+    assert shared.is_moe and shared.moe_experts == 4
+    assert not any("experts." in t for t in shared.lora_targets)
+
+    import pytest
+
+    with pytest.raises(ValueError, match="fused|nn.Linear"):
+        detect(model_dir, moe_strategy="all_experts")
+
+    data = tmp_path / "moe.jsonl"
+    data.write_text(
+        json.dumps(
+            {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hallo"}]}
+        )
+    )
+
+    from tuner.train import TrainConfig, Trainer
+
+    events = []
+    trainer = Trainer(
+        TrainConfig(
+            model_dir=str(model_dir),
+            data_path=str(data),
+            out_dir=str(tmp_path / "moerun"),
+            steps=2,
+            batch=1,
+            seq_len=32,
+        ),
+        emit=events.append,
+    )
+    pre = trainer.preflight()
+    assert pre["profile"]["moe_strategy"] == "shared_attention"
+    assert not any("experts." in t for t in pre["profile"]["lora_targets"])
+    result = trainer.run()
+    assert result.steps == 2 and len(events) == 2
+    saved = json.loads((Path(result.adapter_dir) / "adapter_config.json").read_text())
+    assert not any("experts." in t for t in saved["target_modules"])

@@ -196,3 +196,58 @@ def test_base_hash_is_stable_and_content_based(tmp_path):
     assert h1 == h2 and len(h1) == 16
     (d / "config.json").write_text(json.dumps({**QWEN_CFG, "hidden_size": 2048}))
     assert detect(d).base_hash != h1
+
+
+OLMOE_CFG = {
+    "architectures": ["OlmoeForCausalLM"],
+    "hidden_size": 2048,
+    "num_hidden_layers": 16,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 16,
+    "num_experts": 64,
+    "num_experts_per_tok": 8,
+    "moe_intermediate_size": 1024,
+    "vocab_size": 50304,
+}
+
+
+def test_moe_param_counts_use_index_totals(tmp_path):
+    d = make_model(tmp_path, OLMOE_CFG, MOE_WEIGHTS, name="olmoe")
+    (d / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": 13_842_000_000}, "weight_map": {k: "s" for k in MOE_WEIGHTS}})
+    )
+    p = detect(d)
+    assert 6.5 < p.params_b < 7.2
+    assert 1.0 < p.active_params_b < 1.6
+    assert p.active_params_b < p.params_b
+
+
+def test_moe_active_params_are_never_zero(tmp_path):
+    p = detect(make_model(tmp_path, OLMOE_CFG, MOE_WEIGHTS, name="olmoe2"))
+    assert p.active_params_b > 0.1
+
+
+MODULE_EXPERT_WEIGHTS = {
+    "model.layers.0.block_sparse_moe.experts.0.w1.weight": [32, 64],
+    "model.layers.0.block_sparse_moe.experts.0.w2.weight": [64, 32],
+    "model.layers.0.block_sparse_moe.experts.0.w3.weight": [32, 64],
+    "model.layers.0.self_attn.q_proj.weight": [64, 64],
+}
+MODULE_EXPERT_CFG = {
+    "architectures": ["MixtralForCausalLM"],
+    "hidden_size": 64,
+    "num_hidden_layers": 1,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "num_local_experts": 8,
+    "num_experts_per_tok": 2,
+    "intermediate_size": 32,
+}
+
+
+def test_expert_pattern_uses_the_real_path(tmp_path):
+    d = make_model(tmp_path, MODULE_EXPERT_CFG, MODULE_EXPERT_WEIGHTS, name="mixtral")
+    d.joinpath("config.json").write_text(json.dumps(MODULE_EXPERT_CFG))
+    p = detect(d, moe_strategy="all_experts")
+    assert "block_sparse_moe.experts.*.w1" in p.lora_targets
+    assert "block_sparse_moe.experts.*.w3" in p.lora_targets

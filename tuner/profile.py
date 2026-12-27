@@ -35,6 +35,9 @@ PROJ_FAMILIES = (
     "Wqkv",
     "out_proj",
     "qkv",
+    "w1",
+    "w2",
+    "w3",
 )
 EXCLUDE_PARTS = ("embed", "lm_head", "wte", "wpe", "norm", "rotary", "position_embeddings")
 MODEL_TYPE_ALIASES = {
@@ -77,6 +80,7 @@ class ModelProfile:
     processor_available: bool
     base_hash: str
     weight_names_source: str
+    bnb_quantizable: float = 1.0
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
     def require_trainable(self) -> None:
@@ -94,6 +98,7 @@ class ModelProfile:
 
     def estimate(self, seq_len: int, batch: int = 1) -> ModelEstimate:
         return ModelEstimate(
+            quantizable=self.bnb_quantizable,
             params_b=self.params_b,
             trainable_m=self.trainable_estimate_m(),
             seq_len=seq_len,
@@ -173,7 +178,10 @@ def _lora_targets(shapes: dict[str, list[int]], strategy: str) -> tuple[str, ...
             continue
         if ".experts." in name:
             if strategy == "all_experts":
-                targets.add(f"{parts[-3]}.experts.*.{leaf}" if len(parts) >= 3 else f"experts.*.{leaf}")
+                # keep the real path, replace only the expert index: block_sparse_moe.experts.*.w1
+                before, _, after = name.partition(".experts.")
+                tail = after.split(".", 1)[1] if "." in after else after
+                targets.add(f"{before.split('.')[-1]}.experts.*.{tail.replace('.weight', '')}")
             continue
         if leaf == "gate" and strategy == "router":
             targets.add("mlp.gate")
@@ -184,6 +192,31 @@ def _lora_targets(shapes: dict[str, list[int]], strategy: str) -> tuple[str, ...
     return tuple(sorted(targets))
 
 
+def quantizable_fraction(model_dir: str | Path, max_params_b: float = 20.0) -> float:
+    """Share of parameters that live in `nn.Linear` (and therefore can be 4-bit quantized).
+
+    Fused-expert implementations (OLMoE, DeepSeek-style) keep experts in one 3D Parameter, which
+    bitsandbytes leaves in bf16 - the planner must know that before promising a 4-bit fit.
+    Instantiated on the meta device, so this costs no RAM and no download.
+    """
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    try:
+        cfg = AutoConfig.from_pretrained(str(model_dir))
+        with torch.device("meta"):
+            model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
+    except Exception:  # pragma: no cover - config not instantiable without weights
+        return 1.0
+    total = sum(p.numel() for p in model.parameters())
+    if total == 0:
+        return 1.0
+    if total / 1e9 > max_params_b:
+        return 1.0
+    linear = sum(p.numel() for m in model.modules() if isinstance(m, torch.nn.Linear) for p in m.parameters())
+    return linear / total
+
+
 def _count_params(shapes: dict[str, list[int]], cfg: dict[str, Any]) -> tuple[float, float]:
     """Total and per-token-active parameter count in billions.
 
@@ -192,6 +225,9 @@ def _count_params(shapes: dict[str, list[int]], cfg: dict[str, Any]) -> tuple[fl
     """
     tc = _text_cfg(cfg)
     layers = int(tc.get("num_hidden_layers", tc.get("n_layer", 1)) or 1)
+    index_meta = _index_total_bytes(d=None)
+    if index_meta and shapes:
+        return _count_from_index(index_meta, cfg)
     if shapes:
         layer_keys = [k for k in shapes if ".layers.0." in k or ".h.0." in k]
         if layer_keys:
@@ -216,7 +252,7 @@ def _count_params_from_config(cfg: dict[str, Any]) -> tuple[float, float]:
     inter = int(tc.get("intermediate_size", 4 * hidden))
     n_heads = int(tc.get("num_attention_heads", tc.get("n_head", 8)) or 8)
     kv = int(tc.get("num_key_value_heads", n_heads) or n_heads)
-    head_dim = int(tc.get("head_dim", hidden // max(1, n_heads)))
+    head_dim = int(tc.get("head_dim") or hidden // max(1, n_heads))
     experts = int(tc.get("num_experts", 1) or 1)
     moe_inter = int(tc.get("moe_intermediate_size", inter) or inter)
     attn = hidden * (n_heads * head_dim) + 2 * hidden * (kv * head_dim) + (n_heads * head_dim) * hidden
@@ -229,6 +265,19 @@ def _count_params_from_config(cfg: dict[str, Any]) -> tuple[float, float]:
     else:
         active = total
     return total / 1e9, active / 1e9
+
+
+def _index_total_bytes(d: Any) -> int:
+    return int(getattr(d, "_index_bytes", 0) or 0)
+
+
+def _count_from_index(total_bytes: int, cfg: dict[str, Any]) -> tuple[float, float]:
+    """Exact totals from the safetensors index, active share from the MoE config."""
+    total_b = total_bytes / 2 / 1e9  # checkpoints are bf16/f16
+    cfg_total, cfg_active = _count_params_from_config(cfg)
+    if cfg_total <= 0:
+        return total_b, total_b
+    return total_b, total_b * (cfg_active / cfg_total)
 
 
 def _numel(shape: list[int]) -> int:
@@ -245,7 +294,7 @@ def _moe_active(shapes: dict[str, list[int]], cfg: dict[str, Any], layers: int, 
     expert_numel = sum(_numel(s) for k, s in shapes.items() if ".experts." in k and ".experts.0." in k)
     if expert_numel and experts:
         frozen = expert_numel * (experts - per_tok) * layers
-        return max(1.0, total - frozen)
+        return float(max(total * 0.01, total - frozen))
     moe_inter = int(tc.get("moe_intermediate_size", 0) or 0)
     hidden = int(tc.get("hidden_size", 1024))
     if moe_inter:
@@ -296,6 +345,12 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
     cfg = _read_json(d / "config.json")
     tc = _text_cfg(cfg)
     shapes, source = _weight_names_and_shapes(d)
+    index_path = d / "model.safetensors.index.json"
+    index_bytes = 0
+    if index_path.exists():
+        meta = _read_json(index_path).get("metadata") or {}
+        if int(meta.get("total_size", 0) or 0) > 1_000_000:
+            index_bytes = int(meta["total_size"])
 
     arch = _arch_of(cfg)
     n_heads = int(tc.get("num_attention_heads", tc.get("n_head", 1)) or 1)
@@ -312,6 +367,14 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
         warnings.append(
             "moe_strategy=router adapts the router itself: routing can collapse onto a few experts "
             "while the loss still looks healthy. Watch expert load balance."
+        )
+    quantizable_early = quantizable_fraction(d) if is_moe else 1.0
+    if is_moe and moe_strategy in {"all_experts", "router"} and quantizable_early < 0.95:
+        raise ValueError(
+            f"{moe_strategy} is not possible for this checkpoint: only {quantizable_early:.0%} of its "
+            "parameters are nn.Linear modules. The experts are fused tensors, which both bitsandbytes "
+            "and PEFT's target_modules cannot adapt. Use moe_strategy=shared_attention (attention only) "
+            "or a checkpoint with per-expert Linear layers."
         )
     if is_moe and moe_strategy == "all_experts":
         warnings.append(
@@ -332,10 +395,19 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
         note = ""
 
     total_b, active_b = _count_params(shapes, cfg)
+    if index_bytes:
+        total_b, active_b = _count_from_index(index_bytes, cfg)
     has_vision = bool(cfg.get("vision_config") or cfg.get("audio_config"))
     has_processor_file = (d / "preprocessor_config.json").exists() or (d / "processor_config.json").exists()
     modality = "image-text" if (has_vision or has_processor_file) else "text"
     processor_available = has_vision or has_processor_file
+
+    quantizable = quantizable_fraction(d) if is_moe else 1.0
+    if is_moe and quantizable < 0.95:
+        warnings.append(
+            f"only {quantizable:.0%} of parameters live in nn.Linear: fused expert tensors are not "
+            "4-bit quantizable by bitsandbytes, so QLoRA cannot shrink this model."
+        )
 
     return ModelProfile(
         model_dir=str(d),
@@ -360,6 +432,7 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
         processor_available=processor_available,
         base_hash=_base_hash(d),
         weight_names_source=source,
+        bnb_quantizable=round(quantizable, 3),
         warnings=tuple(warnings),
     )
 

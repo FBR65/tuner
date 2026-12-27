@@ -69,6 +69,7 @@ class ModelEstimate:
     hidden_size: int
     n_layers: int
     is_moe: bool = False
+    quantizable: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -173,8 +174,13 @@ BYTES_PER_BILLION_WEIGHT = {4: 0.5, 8: 1.0, 16: 2.0, 32: 4.0}
 ADAPTER_BYTES_PER_PARAM = 14  # bf16 grad (2) + fp32 master (4) + adam m,v (8)
 
 
-def _weights_gb(params_b: float, bits: int) -> float:
-    return params_b * 1e9 * BYTES_PER_BILLION_WEIGHT[bits] / GIB
+def _weights_gb(params_b: float, bits: int, quantizable: float = 1.0) -> float:
+    """Only the quantizable share actually shrinks when bits < 16."""
+    if bits >= 16:
+        return params_b * 1e9 * BYTES_PER_BILLION_WEIGHT[bits] / GIB
+    share = min(1.0, max(0.0, quantizable))
+    bytes_per_param = share * BYTES_PER_BILLION_WEIGHT[bits] + (1 - share) * BYTES_PER_BILLION_WEIGHT[16]
+    return params_b * 1e9 * bytes_per_param / GIB
 
 
 def _adapter_gb(trainable_m: float) -> float:
@@ -191,7 +197,7 @@ def _reserve_gb(min_vram_gb: float) -> float:
 
 def _total_gb(est: ModelEstimate, bits: int, batch: int, shards: int, min_vram_gb: float) -> float:
     return (
-        _weights_gb(est.params_b, bits) / shards
+        _weights_gb(est.params_b, bits, est.quantizable) / shards
         + _adapter_gb(est.trainable_m)
         + _activations_gb(batch, est)
         + _reserve_gb(min_vram_gb)

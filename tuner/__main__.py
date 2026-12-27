@@ -87,6 +87,9 @@ def cmd_train(args: argparse.Namespace) -> int:
         eval_path=args.eval,
         seed=args.seed,
         moe_targets_experts=args.moe_strategy == "all_experts",
+        teacher_dir=args.teacher,
+        distill_alpha=args.alpha,
+        distill_temperature=args.temperature,
         target_effective_batch=args.target_effective_batch,
         save_every=args.save_every,
     )
@@ -133,6 +136,23 @@ def cmd_distill(args: argparse.Namespace) -> int:
     return 0 if report["failed"] == 0 else 1
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    from tuner.evaluate import run_eval
+
+    keys = [k.strip() for k in args.keys.split(",")] if args.keys else None
+    report = run_eval(
+        model_dir=args.model,
+        data_path=args.data,
+        adapter=args.adapter,
+        keys=keys,
+        limit=args.limit,
+    )
+    print(report.summary())
+    out = report.write(args.out)
+    print(f"report: {out}")
+    return 0
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     from tuner.chat import ChatSession
 
@@ -156,6 +176,15 @@ def cmd_export(args: argparse.Namespace) -> int:
     profile = detect(args.model)
     if args.adapter:
         AdapterMeta.ensure_compatible(args.adapter, profile.base_hash)
+    if args.merge:
+        from tuner.export import merge_adapter_to_dir
+
+        if not args.adapter:
+            print("--merge needs --adapter", file=sys.stderr)
+            return 2
+        out_dir = merge_adapter_to_dir(args.model, args.adapter, args.merge)
+        _print({"merged": str(out_dir)})
+        return 0
     if args.gguf:
         out = gguf_export(args.model, args.gguf, args.llama_cpp)
         _print({"gguf": str(out)})
@@ -222,6 +251,11 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--save-every", type=int, default=0)
     t.add_argument("--moe-strategy", default="shared_attention")
     t.add_argument("--target-effective-batch", type=int, default=8)
+    t.add_argument("--teacher", help="local teacher dir for logit distillation (API teachers cannot)")
+    t.add_argument(
+        "--alpha-distill", dest="alpha", type=float, default=0.5, help="weight of CE vs KL (1.0 = pure CE)"
+    )
+    t.add_argument("--temperature", type=float, default=2.0)
     t.set_defaults(func=cmd_train)
 
     d = sub.add_parser("distill", help="let an OpenAI-compatible teacher write the dataset")
@@ -236,6 +270,15 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--price-out", type=float, default=0.0)
     d.set_defaults(func=cmd_distill)
 
+    ev = sub.add_parser("eval", help="base vs. tuned on held-out data (match, fields, CI)")
+    ev.add_argument("--model", required=True)
+    ev.add_argument("--adapter")
+    ev.add_argument("--data", required=True)
+    ev.add_argument("--keys", help="comma separated JSON keys for field accuracy, e.g. betrag,kategorie")
+    ev.add_argument("--limit", type=int)
+    ev.add_argument("--out", default="runs/eval/report.json")
+    ev.set_defaults(func=cmd_eval)
+
     c = sub.add_parser("chat", help="ask the base model or a trained adapter")
     c.add_argument("--model", required=True)
     c.add_argument("--adapter")
@@ -247,6 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     e = sub.add_parser("export", help="check adapter compatibility / convert to GGUF")
     e.add_argument("--model", required=True)
     e.add_argument("--adapter")
+    e.add_argument("--merge", help="output dir for the merged full model")
     e.add_argument("--gguf")
     e.add_argument("--llama-cpp")
     e.set_defaults(func=cmd_export)

@@ -140,6 +140,9 @@ class TrainConfig:
     moe_targets_experts: bool = False
     target_effective_batch: int = 8
     save_every: int = 0
+    teacher_dir: str | None = None
+    distill_alpha: float = 0.5
+    distill_temperature: float = 2.0
 
     def as_dict(self) -> dict[str, Any]:
         return {**self.__dict__, "targets": list(self.targets)}
@@ -163,6 +166,7 @@ class Trainer:
         self.emit = emit or (lambda e: None)
         self.result = TrainResult()
         self._dist = DistInfo()
+        self._teacher: Any = None
 
     # -- preflight ---------------------------------------------------------
     def preflight(self) -> dict[str, Any]:
@@ -209,6 +213,21 @@ class Trainer:
             target_effective_batch=self.cfg.target_effective_batch,
             allow_int4=True,
         )
+        self._teacher = None
+        if self.cfg.teacher_dir:
+            from tuner.logit import ensure_logit_allowed, joint_fits, require_same_tokenizer
+
+            ensure_logit_allowed(self.cfg.teacher_dir)
+            require_same_tokenizer(self.cfg.model_dir, self.cfg.teacher_dir)
+            est_teacher = _estimate_dir_gb(self.cfg.teacher_dir, bits=4)
+            est_student = chosen.estimated_gb
+            if not joint_fits(student_gb=est_student, teacher_gb=est_teacher, vram_gb=hw.min_vram_gb):
+                raise ValueError(
+                    f"teacher (~{est_teacher:.1f} GB at 4-bit) and student (~{est_student:.1f} GB) do not "
+                    f"fit together on the smallest device ({hw.min_vram_gb:.1f} GB). Use response "
+                    "distillation, a smaller teacher, or more GPUs."
+                )
+
         self._profile = profile
         self._tokenizer = tokenizer
         self._examples = examples
@@ -259,6 +278,14 @@ class Trainer:
             task_type="CAUSAL_LM",
         )
         model = get_peft_model(model, lora)
+        if self.cfg.moe_targets_experts:
+            attached = [n for n, m in model.named_modules() if "lora_A" in n and ".experts." in n]
+            if not attached:
+                raise RuntimeError(
+                    "expert LoRA was requested but no expert module received an adapter: the target "
+                    "pattern matched nothing. Refusing to report a run that silently trained less "
+                    "than asked for."
+                )
         model.config.use_cache = False
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
@@ -314,7 +341,27 @@ class Trainer:
                 tensors = {k: v.to(device) for k, v in tensors.items()}
                 logits = model(**tensors).logits
                 # shift: predict token t+1 from position t
-                loss = masked_cross_entropy(logits[:, :-1, :], tensors["labels"][:, 1:])
+                if self.cfg.teacher_dir:
+                    from tuner.logit import distill_loss
+
+                    if self._teacher is None:
+                        from tuner.logit import LocalTeacher
+
+                        teacher = LocalTeacher(self.cfg.teacher_dir)
+                        teacher.load()
+                        self._teacher = teacher
+                    teacher_logits = self._teacher.logits(  # type: ignore[union-attr]
+                        tensors["input_ids"], tensors["attention_mask"]
+                    )
+                    loss = distill_loss(
+                        logits[:, :-1, :],
+                        teacher_logits[:, :-1, :],
+                        tensors["labels"][:, 1:],
+                        alpha=self.cfg.distill_alpha,
+                        temperature=self.cfg.distill_temperature,
+                    )
+                else:
+                    loss = masked_cross_entropy(logits[:, :-1, :], tensors["labels"][:, 1:])
                 (loss / self.cfg.grad_accum).backward()
                 accum_counter += 1
                 total_micro += 1
@@ -377,6 +424,22 @@ class Trainer:
             json.dumps(self.result.preflight, indent=2), encoding="utf-8"
         )
         return str(out)
+
+
+def _estimate_dir_gb(model_dir: str, bits: int) -> float:
+    """Rough size of a teacher from its safetensors index, without loading it."""
+    import json
+    from pathlib import Path
+
+    d = Path(model_dir)
+    index = d / "model.safetensors.index.json"
+    if index.exists():
+        total = json.loads(index.read_text()).get("metadata", {}).get("total_size", 0)
+        return total * (bits / 16) / 2**30
+    shards = list(d.glob("*.safetensors"))
+    if shards:
+        return sum(s.stat().st_size for s in shards) * (bits / 16) / 2**30
+    return 0.0
 
 
 def build_hardware_spec(vrams: Sequence[float], bf16: bool = True) -> dict[str, Any]:
