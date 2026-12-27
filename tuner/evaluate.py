@@ -9,6 +9,7 @@ Loss is not quality. This module answers three questions with numbers:
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from collections.abc import Sequence
@@ -278,3 +279,68 @@ def run_eval(
     report.comparison = paired_bootstrap(pair_tuned, pair_base)
     report.comparison["exact_match_base"] = match_base
     return report
+
+
+def holdout_loss(
+    model_dir: str,
+    data_path: str,
+    adapter: str | None = None,
+    seq_len: int = 512,
+    limit: int | None = None,
+    batch: int = 1,
+) -> dict[str, Any]:
+    """Masked cross-entropy on held-out completion data: the honest metric for style corpora.
+
+    Exact match is meaningless for legal prose; perplexity on unseen text is not.
+    """
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    from tuner.data import collate, encode_examples, load_jsonl
+    from tuner.train import masked_cross_entropy
+
+    rows = load_jsonl(data_path)
+    if limit:
+        rows = rows[:limit]
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    encode = lambda text: tokenizer.encode(text, add_special_tokens=False)  # noqa: E731
+    encoded = [
+        {k: v[:seq_len] for k, v in item.items()}
+        for item in encode_examples(rows, fmt="completion", chat_template=None, encode=encode)
+    ]
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model: Any = AutoModelForCausalLM.from_pretrained(
+        model_dir, dtype=torch.bfloat16 if device == "cuda" else torch.float32, low_cpu_mem_usage=True
+    ).to(device)
+    if adapter:
+        from tuner.export import AdapterMeta
+        from tuner.profile import detect
+
+        AdapterMeta.ensure_compatible(adapter, detect(model_dir).base_hash)
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, adapter)
+    model.eval()
+    pad = tokenizer.pad_token_id or tokenizer.eos_token_id or 0
+    total, tokens = 0.0, 0
+    with torch.no_grad():
+        for start in range(0, len(encoded), batch):
+            chunk = encoded[start : start + batch]
+            tensors = {k: v.to(device) for k, v in collate(chunk, pad).items()}
+            logits = model(**tensors).logits[:, :-1, :]
+            labels = tensors["labels"][:, 1:]
+            n = int((labels != -100).sum())
+            if n == 0:
+                continue
+            total += float(masked_cross_entropy(logits, labels).detach()) * n
+            tokens += n
+    if tokens == 0:
+        raise ValueError("held-out set produced no answer tokens; wrong --fmt or empty data")
+    mean = total / tokens
+    return {
+        "loss": mean,
+        "perplexity": math.exp(min(20.0, mean)),
+        "tokens": tokens,
+        "examples": len(encoded),
+        "seq_len": seq_len,
+    }
