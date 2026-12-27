@@ -1,86 +1,235 @@
 # tuner
 
-Lokales Auto-Finetuning für beliebige Decoder-LLMs: erkennt selbst, *wie* ein Modell zu tunen ist,
-trainiert auf einer GPU oder über mehrere Knoten, exportiert GGUF für llama.cpp / llama-swap.
+Lokales Fine-Tuning für Decoder-LLMs mit automatischer Konfigurationserkennung.
+Das System ermittelt selbst, *wie* ein Modell zu tunen ist (LoRA-Zielmodule, Chat-Template,
+Quantisierung, Batchgröße pro Gerät), trainiert auf einer oder mehreren GPUs, misst die Wirkung
+mit belastbaren Kennzahlen und exportiert nach GGUF für llama.cpp / llama-swap.
 
-Basis: die drei Artikel in diesem Ordner (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF).
-Spec: `SPEC.md` · Nachweise: `EVIDENCE.md` · Qualitätsmessung: `docs/QUALITY.md`
+Der Anspruch ist nicht „möglichst viel Modell", sondern **nachvollziehbare Läufe**: jeder Lauf
+schreibt Plan, Datenprüfung, Loss-Verlauf und Adapter-Metadaten; jeder Messwert ist reproduzierbar.
+Was nicht belegt ist, steht als Grenze in [`EVIDENCE.md`](EVIDENCE.md).
 
-## Los
+## Status
+
+- **173 Tests**, Branch-Coverage **72 %**, **12/12 manuelle Mutanten** getötet (`make gauntlet`, Exit 0)
+- `ruff` und `mypy` ohne Befund, `pip-audit` ohne bekannte Lücken, Secret-Scan ohne Treffer
+- Verifiziert auf: 1× RTX 4060 Max-Q (8 GB VRAM), Linux, Python 3.14, torch 2.16 (CUDA 13.0)
+- Multi-GPU/Multi-Node: Planer, Rank-Abbildung, Launcher-Zeilen und Shared-Filesystem-Probe sind
+  getestet; **echte NCCL-Skalierung wurde nicht gemessen** (keine Hardware vorhanden)
+- Nachweise und Messzahlen: [`EVIDENCE.md`](EVIDENCE.md)
+
+## Funktionsumfang
+
+| Bereich | Umsetzung |
+|---|---|
+| Modellerkennung | LoRA-Zielmodule aus den **echten Weight-Namen** (keine Modell-Whitelist), Chat-Template-Präsenz, GQA/MHA, MoE (inkl. fused Experten), Multimodal-Guard, Base-Hash |
+| Hardware-Planung | Inventur (cuda/rocm/mps/cpu), Plan für fremde Maschinen (`--hardware spec.json`), Fit **pro Rank**, `single` / `ddp` / `ddp_qlora` / `fsdp`, Batch-Invarianz über `world_size` |
+| Datensätze | Validator (Leakage, leere Antworten, Duplikate, Template-Mix, Token-Kollaps); Builder für Dokumente, CSV, Logs, Augmentation; deterministischer Split |
+| Training | QLoRA/LoRA, Prompt-Maskierung, Padding pro Batch, Live-Loss, Checkpoints, Preflight-Guard |
+| MoE | `shared_attention` (Default), `all_experts` auch für **fused** Experten via PEFT `target_parameters` |
+| Destillation | Response-Destillation über OpenAI-kompatible Endpunkte (Cache, Kostenlimit, Judge); Logit-Destillation nur mit lokalem Teacher |
+| Evaluation | exact match, Feld-Genauigkeit, gepaarter Bootstrap (95-%-CI), Holdout-Loss/Perplexity, Judge |
+| Export | Adapter, Merge, GGUF (llama.cpp), fertiger llama-swap-Eintrag |
+| Bedienung | CLI und lokale Web-UI (Wizard im Stil gängiger Finetuning-Dienste) |
+
+## Voraussetzungen
+
+- Linux (getestet), Python ≥ 3.12, [`uv`](https://docs.astral.sh/uv/)
+- GPU mit CUDA; 8 GB VRAM genügen für Modelle bis ~1,5 B (bf16) bzw. ~3 B (4-bit)
+- Optional: `llama.cpp`-Checkout für GGUF-Export, `pdftotext` (poppler) für PDF-Quellen
+
+## Installation
 
 ```bash
-uv sync --group dev
-uv run python -m tuner hardware                       # was ist da?
-uv run python -m tuner inspect --model Qwen/Qwen3-0.6B
-uv run python -m tuner validate --data data/santa.jsonl --model Qwen/Qwen3-0.6B
-uv run python -m tuner train --model Qwen/Qwen3-0.6B --data data/santa.jsonl \
-  --out runs/santa --steps 60 --lr 2e-4 --seq-len 256
-uv run python -m tuner chat --model Qwen/Qwen3-0.6B --adapter runs/santa/adapter --prompt "Wer bist du?"
-make serve                                            # Web-UI: http://127.0.0.1:8000
+uv sync --group dev          # exakt uv.lock
+uv run python -m tuner hardware
 ```
 
-## Datensätze bauen
+## Schnellstart
 
 ```bash
-uv run python -m tuner dataset from-csv   --input sms.csv  --out data/all.jsonl --keys betrag,kategorie
-uv run python -m tuner dataset from-logs  --input tickets.jsonl --out data/logs.jsonl
-uv run python -m tuner dataset from-docs  --input handbuch.pdf  --out data/docs.jsonl \
-  --base-url https://api.example.com/v1 --teacher-model gpt-x --max-cost 3.00 --questions 2
-# lokaler Teacher (llama-swap / llama.cpp) ohne Key:
-uv run python -m tuner dataset from-docs --input handbuch.txt --out data/hb.jsonl \
+# 1. Was kann dieses Modell, wie wird es trainiert?
+uv run python -m tuner inspect --model Qwen/Qwen3-0.6B
+
+# 2. Passt es auf diese Maschine?
+uv run python -m tuner plan --model Qwen/Qwen3-0.6B --seq-len 512
+
+# 3. Daten prüfen (blockiert bei Leakage, leeren Antworten, Template-Mix)
+uv run python -m tuner validate --data data/santa.jsonl --model Qwen/Qwen3-0.6B
+
+# 4. Trainieren
+uv run python -m tuner train --model Qwen/Qwen3-0.6B --data data/santa.jsonl \
+  --out runs/santa --steps 60 --lr 2e-4 --seq-len 256
+
+# 5. Vorher/Nachher
+uv run python -m tuner chat --model Qwen/Qwen3-0.6B --prompt "Wer bist du?"
+uv run python -m tuner chat --model Qwen/Qwen3-0.6B --adapter runs/santa/adapter --prompt "Wer bist du?"
+
+# 6. Web-UI
+make serve                    # http://127.0.0.1:8000
+```
+
+Ein vollständiger Lauf auf einer RTX 4060 (Qwen3-0.6B, 60 Schritte, 24 Beispiele):
+Loss 5,44 → 0,75, VRAM-Peak 1,36 GB, 9,5 s.
+
+## Daten erzeugen
+
+Alle Generatoren schreiben einen Report (`written`, `dropped` mit Begründung, Kosten, Cache-Treffer)
+und verweigern den Start ohne Kostenlimit.
+
+```bash
+# Dokumente: Chunking, Teacher erzeugt Paare, Belegprüfung gegen den Chunk, Judge-Filter
+uv run python -m tuner dataset from-docs --input handbuch.txt --out data/docs.jsonl \
   --base-url http://127.0.0.1:8080/v1 --teacher-model qwen2.5-7b-instruct --no-auth \
   --max-cost 0 --max-chunks 10 --chunk-size 420
-uv run python -m tuner dataset augment    --input data/all.jsonl --out data/aug.jsonl \
+
+# Extraktion aus strukturierten Daten (Ziel steht in der Quelle, keine Halluzination)
+uv run python -m tuner dataset from-csv --input sms.csv --out data/sms.jsonl \
+  --keys betrag,kategorie,haendler
+
+# Logs/Tickets
+uv run python -m tuner dataset from-logs --input tickets.jsonl --out data/tickets.jsonl
+
+# Varianten bestehender Beispiele
+uv run python -m tuner dataset augment --input data/sms.jsonl --out data/aug.jsonl \
   --variants 2 --base-url ... --teacher-model ... --max-cost 1.00
-uv run python -m tuner dataset split      --input data/all.jsonl --out data/train.jsonl \
+
+# Leakage-sicherer Split
+uv run python -m tuner dataset split --input data/all.jsonl --out data/train.jsonl \
   --eval-out data/eval.jsonl --eval-ratio 0.15
 ```
 
-Jeder Lauf schreibt einen Report: geschrieben, verworfen mit Grund, Kosten, Cache-Treffer.
+Für Rechtssprache existiert ein eigenständiges Werkzeug ohne Modell- und GPU-Bedarf:
+[`tools/legal_dataset.py`](tools/README.md) baut aus der Bundes-Testphase-API einen
+`prompt`/`completion`-Korpus (Entscheidungen und Gesetzestexte, Chunking, Dedup, Split, Manifest).
 
-### Rechtssprach-Korpus aus der Bundes-API (ohne Modell, ohne GPU)
-
-`tools/legal_dataset.py` ist ein eigenständiges stdlib-Werkzeug (kein `tuner`-Import): es zieht
-Entscheidungen und Gesetzestexte von `https://testphase.rechtsinformationen.bund.de/v1`, extrahiert
-die Volltexte deterministisch und schreibt `prompt`/`completion`-JSONL, das `tuner` direkt nutzt.
+## Training
 
 ```bash
-uv run python tools/legal_dataset.py --out data/legal --decisions 40 --legislation 8
-uv run python tools/legal_dataset.py --out data/bgh --court BGH --date-from 2025-01-01 --decisions 100
-uv run python -m tuner validate --data data/legal/train.jsonl --fmt completion --eval data/legal/eval.jsonl
-uv run python -m tuner train --model Qwen/Qwen3-0.6B --data data/legal/train.jsonl --out runs/legal --seq-len 1024
+uv run python -m tuner train \
+  --model ibm-granite/granite-3.1-1b-a400m-instruct \
+  --data data/legal/train.jsonl --out runs/legal \
+  --steps 300 --lr 2e-4 --seq-len 512 --batch 2
 ```
 
-Ergebnis: `corpus.jsonl`, `train.jsonl`, `eval.jsonl`, `manifest.json` (Filter, Dokumente, SHA-256,
-Lizenzhinweis). Antworten werden gecacht (`.cache/legal/`), 429/5xx werden respektiert.
-Alle API-Aufrufe, Optionen und Formate: **`tools/README.md`**.
+Wichtige Optionen:
 
-## Was es kann
-
-| Fähigkeit | Kommando / Modul |
+| Option | Bedeutung |
 |---|---|
-| Architektur-, Template- und Zielmodul-Erkennung aus echten Weight-Namen | `tuner inspect` |
-| Plan pro Rank: `single` / `ddp` / `ddp_qlora` / `fsdp`, Multi-Node inkl. Slurm | `tuner plan`, `tuner.hardware`, `tuner.launcher` |
-| Datensatz-Prüfung, die Training blockiert (Leakage, leere Antworten, Template-Mix) | `tuner validate` |
-| QLoRA/LoRA mit Maskierung, dynamischem Padding, Live-Loss | `tuner train` |
-| Logit-Destillation von einem **lokalen** Teacher (gleicher Tokenizer, VRAM-Guard) | `--teacher <dir> --alpha-distill 0.5 --temperature 2` |
-| Response-Destillation + Judge über OpenAI-kompatiblen Endpunkt | `tuner distill` |
-| Bewertung: exact match, Feld-Genauigkeit, gepaarter Bootstrap | `tuner eval --keys a,b` |
-| Bewertung von Stil-/Sprachkorpora: Holdout-Loss/Perplexity | `tuner eval --loss --data eval.jsonl` |
-| Merge → GGUF → llama-swap-Eintrag | `tuner export --merge DIR --gguf x.gguf --llama-cpp ~/llama.cpp` |
-| MoE: Erkennung, Default `shared_attention`; `all_experts` auch für fused Experten (PEFT `target_parameters`). Referenz: Granite 3.1 1B-A400M läuft auf 8 GB; OLMoE (13,8 GB) braucht ~14 GB VRAM | `--moe-strategy` |
+| `--moe-strategy shared_attention\|all_experts\|router` | MoE-Strategie; `all_experts` nutzt für fused Experten PEFT `target_parameters` |
+| `--teacher DIR --alpha-distill 0.5 --temperature 2` | Logit-Destillation (nur lokaler Teacher, gleicher Tokenizer) |
+| `--allow-cpu-offload` | Modell passt nicht in VRAM: Host-RAM + Streaming (langsam; mit `all_experts` unzulässig) |
+| `--target-effective-batch N` | effektive Batchgröße, unabhängig von der GPU-Zahl |
+| `--moe-strategy` bei Granite 1B | `all_experts` läuft auf 8 GB; OLMoE (13,8 GB) braucht ~14 GB pro Gerät |
 
-## Grenzen (bewusst)
+Der Preflight prüft Modell, Daten und Speicher **vor** dem ersten Schritt und bricht mit Zahlen ab,
+statt mitten im Lauf in einen OOM zu laufen.
 
-- Text-only: multimodale Checkpoints werden erkannt und **verweigert**, nicht halb unterstützt.
-- Ein API-Teacher kann keine Logits liefern → `--teacher` muss ein lokales Verzeichnis sein.
-- Multi-Node ist über Rank-Mapping, Launcher-Zeilen und Shared-FS-Probe getestet, nicht auf echter
-  Cluster-Hardware gemessen (siehe `EVIDENCE.md` §7).
-- Der GGUF-Export braucht ein llama.cpp-Checkout (`~/llama.cpp` mit `convert_hf_to_gguf.py`).
-
-## Tests
+## Multi-GPU und Multi-Node
 
 ```bash
-make gauntlet   # lint, types, tests, coverage, 6 Mutanten, pip-audit, Secret-Scan
-make smoke      # echter 60-Schritt-Lauf
+# Plan für eine andere Maschine (ohne sie zu besitzen)
+uv run python -m tuner plan --model meta-llama/Llama-3.2-1B --hardware plan.json
+
+# Start über torchrun (c10d-Rendezvous, elastische Restarts)
+torchrun --nnodes=2 --nproc-per-node=8 --rdzv-endpoint=node0:29511 -m tuner.train ...
 ```
+
+`cluster.toml` beschreibt Knoten; geprüft werden doppelte Hosts, ungültige Ports, gemischte
+bf16-Fähigkeiten und ein **Shared-Filesystem-Probe** vor dem Start (Rank 0 schreibt, jeder Knoten
+liest und schreibt zurück). Unter Slurm wird `SLURM_*` gelesen, `--plan slurm` erzeugt das
+`srun`-Kommando. Für Elastic-Restarts bleibt die effektive Batchgröße konstant oder der Lauf bricht ab.
+
+## Evaluation
+
+Loss ist kein Qualitätsmaß. Vier Kennzahlen, je nach Aufgabe:
+
+```bash
+# Extraktion: Feld-Genauigkeit + gepaarter Bootstrap
+uv run python -m tuner eval --model ... --adapter runs/x/adapter \
+  --data data/eval.jsonl --keys betrag,kategorie,haendler
+
+# Stil-/Sprachkorpus: Holdout-Loss und Perplexity auf ungesehenen Zeilen
+uv run python -m tuner eval --model ... --adapter runs/x/adapter --data data/legal/eval.jsonl --loss
+```
+
+Beispiel (Granite 3.1 1B MoE, Rechtssprach-Korpus, 300 Schritte): Holdout-Loss 2,097 → 1,752
+(Perplexity 8,14 → 5,77). Beispiel (Qwen3-0.6B, SMS-Extraktion, 80 Schritte): Feld-Genauigkeit
+Basis 0/12 → Tuned 12/12, Bootstrap +1,000 [+1,000, +1,000].
+
+Details und Grenzen der Messungen: [`docs/QUALITY.md`](docs/QUALITY.md).
+
+## Export nach llama.cpp / llama-swap
+
+```bash
+uv run python -m tuner export --model ... --adapter runs/x/adapter --merge runs/x/merged
+uv run python -m tuner export --model runs/x/merged --gguf runs/x/model-f16.gguf --llama-cpp ~/llama.cpp
+```
+
+`llama_swap_entry()` erzeugt den passenden `models:`-Block. Ohne llama.cpp-Checkout wird der Export
+mit Begründung abgelehnt, nicht vorgetäuscht.
+
+## Projektstruktur
+
+```
+tuner/
+  profile.py     Modell-Erkennung (Zielmodule, Template, MoE, Multimodal-Guard, Base-Hash)
+  hardware.py    Inventur und Planer (pro Rank, DDP/QLoRA/FSDP)
+  launcher.py    Cluster, Rank-Abbildung, torchrun/slurm, Shared-FS-Probe
+  data.py        Formate, Maskierung, Padding, Validator
+  train.py       Trainingsschleife, Logit-Destillation, CPU-Offload, Checkpoints
+  distill.py     API-Teacher (Cache, Kostenlimit, Judge), Destillationslösungen
+  logit.py       Token-Level-Destillation (lokaler Teacher)
+  evaluate.py    exact match, Felder, Bootstrap, Holdout-Loss
+  dataset.py     Builder: Dokumente, CSV, Logs, Augmentation, Split
+  export.py      Merge, GGUF, llama-swap-Eintrag, Adapter-Kompatibilität
+  web.py         FastAPI + SSE, Wizard
+tools/
+  legal_dataset.py   Rechtssprach-Korpus aus der Bundes-API (stdlib only)
+  mutate.py          Mutanten für das Paket
+  mutate_legal.py    Mutanten für das Korpus-Werkzeug
+  secrets.py         Secret-Scan
+tests/           173 Tests, inkl. 2-Rank-DDP-Simulation über gloo
+```
+
+## Tests und Nachweise
+
+```bash
+make gauntlet    # ruff, mypy, pytest, Coverage, 12 Mutanten, pip-audit, Secret-Scan
+make smoke       # echter 60-Schritt-Lauf
+```
+
+Der Gauntlet ist ein einzelner Einstiegspunkt, alle Zahlen stehen in [`EVIDENCE.md`](EVIDENCE.md)
+mit Commit-Hash und Umgebung. Die Mutationstests sind keine Dekoration: sie haben zwei echte
+Testlücken und einen stillen Adapter-Fehler aufgedeckt.
+
+## Grenzen
+
+- **Kein echtes Multi-GPU-Training verifiziert.** Rank-Mapping, Launcher und Shared-FS sind getestet,
+  NCCL-Skalierung nicht. `make gauntlet` läuft auf der Zielmaschine unverändert.
+- **MoE-Training mit riesigen fused Experten** (z. B. OLMoE, 13,8 GB) passt nicht auf 8 GB; der Planer
+  lehnt mit Zahl ab. Granite 3.1 1B-A400M (2,67 GB) ist das Referenzmodell für 8 GB.
+- **Rechtssprache:** Stil ist trainierbar (Holdout-Loss sinkt messbar), **Zitate werden erfunden**.
+  Für Rechtsberatung müssen Zitate aus Retrieval kommen, nicht aus Gewichten.
+- **Multimodal** wird erkannt und verweigert, nicht halb unterstützt.
+- **Logit-Destillation** nur mit lokalem Teacher (API liefert keine Logits).
+- **Qualität** ist nicht automatisch gut: die Tests belegen die Pipeline, nicht das Ergebnis.
+  Jeder Lauf braucht Evaluation und eine menschliche Stichprobe.
+
+## Daten und Lizenzen
+
+- Der Code steht unter der [MIT-Lizenz](LICENSE).
+- **Nicht** unter MIT stehen die Inhalte, die als Trainingsdaten erzeugt oder abgerufen werden.
+  `tools/legal_dataset.py` nutzt die Testphase-API des Bundes, für die noch keine
+  Nutzungsbedingungen festgelegt sind; das Manifest des Werkzeugs schreibt das fest.
+- Die Beispiel-Daten unter `data/demo` und `data/santa.jsonl` sind synthetisch und dürfen frei
+  verwendet werden.
+- Trainierte Adapter können Inhalte aus den Trainingsdaten reproduzieren; vor Veröffentlichung
+  prüfen (Personenbezug, Urheberrecht, Berufsgeheimnis).
+
+## Grundlage
+
+Konzeptionell aufgebaut auf der dreiteiligen Artikelserie *Fine-Tuning Small Language Models*
+(Naimish Baranwal, Towards AI, Dezember 2026): LoRA/QLoRA-Herleitung, Speicherbudget,
+Chat-Template- und Padding-Fallen, GGUF-Deployment. Die Artikel selbst sind nicht Teil dieses
+Repositories.

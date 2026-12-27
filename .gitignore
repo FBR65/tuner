@@ -7,3 +7,7 @@ __pycache__/
 .ruff_cache/
 .coverage
 .cache/
+data/legal/
+.hypothesis/
+beispiel_lauf
+*.cache.jsonl
