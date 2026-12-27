@@ -226,10 +226,3 @@ Testlücken und einen stillen Adapter-Fehler aufgedeckt.
   verwendet werden.
 - Trainierte Adapter können Inhalte aus den Trainingsdaten reproduzieren; vor Veröffentlichung
   prüfen (Personenbezug, Urheberrecht, Berufsgeheimnis).
-
-## Grundlage
-
-Konzeptionell aufgebaut auf der dreiteiligen Artikelserie *Fine-Tuning Small Language Models*
-(Naimish Baranwal, Towards AI, Dezember 2026): LoRA/QLoRA-Herleitung, Speicherbudget,
-Chat-Template- und Padding-Fallen, GGUF-Deployment. Die Artikel selbst sind nicht Teil dieses
-Repositories.
