@@ -87,6 +87,7 @@ def cmd_train(args: argparse.Namespace) -> int:
         eval_path=args.eval,
         seed=args.seed,
         moe_targets_experts=args.moe_strategy == "all_experts",
+        allow_cpu_offload=args.allow_cpu_offload,
         teacher_dir=args.teacher,
         distill_alpha=args.alpha,
         distill_temperature=args.temperature,
@@ -249,7 +250,14 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--eval")
     t.add_argument("--save-every", type=int, default=0)
-    t.add_argument("--moe-strategy", default="shared_attention")
+    t.add_argument(
+        "--moe-strategy", default="shared_attention", choices=["shared_attention", "all_experts", "router"]
+    )
+    t.add_argument(
+        "--allow-cpu-offload",
+        action="store_true",
+        help="keep the model in host RAM if it does not fit in VRAM (slow)",
+    )
     t.add_argument("--target-effective-batch", type=int, default=8)
     t.add_argument("--teacher", help="local teacher dir for logit distillation (API teachers cannot)")
     t.add_argument(

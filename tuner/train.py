@@ -140,6 +140,9 @@ class TrainConfig:
     moe_targets_experts: bool = False
     target_effective_batch: int = 8
     save_every: int = 0
+    allow_cpu_offload: bool = False
+    offload_gpu_fraction: float = 0.55
+    offload_cpu_gb: float = 24.0
     teacher_dir: str | None = None
     distill_alpha: float = 0.5
     distill_temperature: float = 2.0
@@ -173,7 +176,7 @@ class Trainer:
         import torch
 
         from tuner.data import load_jsonl, validate
-        from tuner.hardware import inventory, plan
+        from tuner.hardware import Plan, inventory, plan
         from tuner.profile import detect
 
         profile = detect(
@@ -207,12 +210,31 @@ class Trainer:
 
         hw = inventory()
         est = profile.estimate(seq_len=self.cfg.seq_len)
-        chosen = plan(
-            est,
-            hw,
-            target_effective_batch=self.cfg.target_effective_batch,
-            allow_int4=True,
-        )
+        try:
+            chosen = plan(
+                est,
+                hw,
+                target_effective_batch=self.cfg.target_effective_batch,
+                allow_int4=True,
+            )
+        except ValueError as exc:
+            if not self.cfg.allow_cpu_offload:
+                raise ValueError(
+                    f"{exc}\nRefusing to start. Re-run with --allow-cpu-offload to keep the model in "
+                    "host RAM and stream what fits to the GPU (slow, but no silent OOM). Set "
+                    "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to reduce fragmentation."
+                ) from exc
+            full_gb = profile.params_b * 2
+            chosen = Plan(
+                strategy="cpu_offload",
+                precision="bf16",
+                per_device_batch=self.cfg.batch,
+                grad_accum=self.cfg.grad_accum,
+                world_size=hw.world_size,
+                estimated_gb=full_gb,
+                vram_utilisation=min(1.0, full_gb / hw.min_vram_gb),
+                notes=("CPU offload: model does not fit in VRAM; expects to be slow",),
+            )
         self._teacher = None
         if self.cfg.teacher_dir:
             from tuner.logit import ensure_logit_allowed, joint_fits, require_same_tokenizer
@@ -228,6 +250,7 @@ class Trainer:
                     "distillation, a smaller teacher, or more GPUs."
                 )
 
+        assert_expert_offload_supported(chosen.strategy, self.cfg.moe_targets_experts)
         self._profile = profile
         self._tokenizer = tokenizer
         self._examples = examples
@@ -245,46 +268,67 @@ class Trainer:
     # -- setup -------------------------------------------------------------
     def _load_model(self) -> Any:
         import torch
-        from peft import LoraConfig, get_peft_model
         from transformers import AutoModelForCausalLM, BitsAndBytesConfig
 
         plan = self._plan
-        kwargs: dict[str, Any] = {"trust_remote_code": False}
+        kwargs: dict[str, Any] = {"trust_remote_code": False, "low_cpu_mem_usage": True}
+        if plan.strategy == "cpu_offload":
+            kwargs["device_map"] = "auto"
+            kwargs["dtype"] = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+            if torch.cuda.is_available():
+                # accelerate fills the GPU to the last byte and then OOMs on the next matmul:
+                # keep headroom for activations instead of chasing the maximum.
+                free_gb = torch.cuda.mem_get_info()[0] / 2**30
+                budget = max(1.0, free_gb * self.cfg.offload_gpu_fraction)
+                kwargs["max_memory"] = {0: f"{budget:.1f}GiB", "cpu": f"{self.cfg.offload_cpu_gb:.0f}GiB"}
+            return self._wrap_lora(AutoModelForCausalLM.from_pretrained(self.cfg.model_dir, **kwargs))
         if plan.precision == "int4":
             kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+                bnb_4bit_compute_dtype=(torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16),
                 bnb_4bit_use_double_quant=True,
             )
             kwargs["device_map"] = {"": self._dist.local_rank}
+        elif not torch.cuda.is_available():
+            # CPU has no fp16 matmul path we can rely on
+            kwargs["dtype"] = torch.float32
         else:
-            kwargs["torch_dtype"] = torch.bfloat16 if plan.precision == "bf16" else torch.float16
-        kwargs["low_cpu_mem_usage"] = True
+            kwargs["dtype"] = torch.bfloat16 if plan.precision == "bf16" else torch.float16
         model: Any = AutoModelForCausalLM.from_pretrained(self.cfg.model_dir, **kwargs)
         if plan.precision != "int4" and torch.cuda.is_available():
             model = model.to(f"cuda:{self._dist.local_rank}")
+        return self._wrap_lora(model)
+
+    def _wrap_lora(self, model: Any) -> Any:
+        from peft import LoraConfig, get_peft_model
+
         targets = list(self.cfg.targets) or list(self._profile.lora_targets)
+        params: list[str] = []
         if self.cfg.moe_targets_experts:
-            targets = [t for t in targets if "experts." not in t] + [
-                t for t in self._profile.lora_targets if "experts." in t
-            ]
+            targets = [t for t in targets if "experts." not in t]
+            if self._profile.fused_expert_params:
+                # fused expert tensors are reachable only through target_parameters
+                params = list(self._profile.fused_expert_params)
+            else:
+                targets = targets + [t for t in self._profile.lora_targets if "experts." in t]
         lora = LoraConfig(
             r=self.cfg.rank,
             lora_alpha=self.cfg.alpha,
             lora_dropout=self.cfg.dropout,
             target_modules=targets,
+            target_parameters=params or None,
             bias="none",
             task_type="CAUSAL_LM",
         )
         model = get_peft_model(model, lora)
         if self.cfg.moe_targets_experts:
-            attached = [n for n, m in model.named_modules() if "lora_A" in n and ".experts." in n]
+            attached = [n for n in model.state_dict() if "lora_" in n and "experts" in n]
             if not attached:
                 raise RuntimeError(
-                    "expert LoRA was requested but no expert module received an adapter: the target "
-                    "pattern matched nothing. Refusing to report a run that silently trained less "
-                    "than asked for."
+                    "expert LoRA was requested but no expert module or parameter received an adapter "
+                    "(target_modules and target_parameters both matched nothing). Refusing to report a "
+                    "run that silently trained less than asked for."
                 )
         model.config.use_cache = False
         if hasattr(model, "enable_input_require_grads"):
@@ -337,7 +381,10 @@ class Trainer:
             batches = self._batches(epoch)
             for batch in batches:
                 tensors = collate(batch, self._pad_token_id)
-                device = f"cuda:{self._dist.local_rank}" if torch.cuda.is_available() else "cpu"
+                if self._plan.strategy == "cpu_offload":
+                    device = model.get_input_embeddings().weight.device
+                else:
+                    device = f"cuda:{self._dist.local_rank}" if torch.cuda.is_available() else "cpu"
                 tensors = {k: v.to(device) for k, v in tensors.items()}
                 logits = model(**tensors).logits
                 # shift: predict token t+1 from position t
@@ -424,6 +471,17 @@ class Trainer:
             json.dumps(self.result.preflight, indent=2), encoding="utf-8"
         )
         return str(out)
+
+
+def assert_expert_offload_supported(strategy: str, moe_targets_experts: bool) -> None:
+    """LoRA on fused experts needs those tensors resident; offloading them breaks PEFT."""
+    if strategy == "cpu_offload" and moe_targets_experts:
+        raise ValueError(
+            "moe_strategy=all_experts with --allow-cpu-offload is not supported: PEFT adapts fused "
+            "expert parameters in place, and accelerator offload keeps them in host RAM, where the "
+            "adapter forward fails. all_experts needs the expert tensors in VRAM (single device with "
+            "enough memory, or FSDP over several). Use shared_attention for offloaded runs."
+        )
 
 
 def _estimate_dir_gb(model_dir: str, bits: int) -> float:

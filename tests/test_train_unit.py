@@ -47,3 +47,14 @@ def test_grad_accum_step_count():
     assert steps_per_epoch(100, 4, 2) == 13  # 25 micro-batches, 2 per update
     assert steps_per_epoch(8, 4, 1) == 2
     assert steps_per_epoch(1, 4, 4) == 1
+
+
+def test_expert_offload_combination_is_refused():
+    import pytest
+
+    from tuner.train import assert_expert_offload_supported
+
+    with pytest.raises(ValueError, match="all_experts|offload"):
+        assert_expert_offload_supported("cpu_offload", moe_targets_experts=True)
+    assert_expert_offload_supported("cpu_offload", moe_targets_experts=False)
+    assert_expert_offload_supported("single", moe_targets_experts=True)

@@ -122,10 +122,9 @@ def test_moe_training_targets_experts_when_asked(tmp_path: Path):
     assert shared.is_moe and shared.moe_experts == 4
     assert not any("experts." in t for t in shared.lora_targets)
 
-    import pytest
-
-    with pytest.raises(ValueError, match="fused|nn.Linear"):
-        detect(model_dir, moe_strategy="all_experts")
+    all_experts = detect(model_dir, moe_strategy="all_experts")
+    assert all_experts.fused_expert_params, "fused experts must be detected as parameters"
+    assert "target_parameters" in all_experts.moe_note
 
     data = tmp_path / "moe.jsonl"
     data.write_text(

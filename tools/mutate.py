@@ -52,8 +52,8 @@ MUTANTS = [
     (
         "distill: KL ignores the answer mask",
         "tuner/logit.py",
-        '    s_t = torch.log_softmax(s[keep] / temperature, dim=-1)',
-        '    s_t = torch.log_softmax(s / temperature, dim=-1)',
+        "    s_t = torch.log_softmax(s[keep] / temperature, dim=-1)",
+        "    s_t = torch.log_softmax(s / temperature, dim=-1)",
         "tests/test_logit.py::test_masked_positions_contribute_no_gradient",
     ),
     (
@@ -62,6 +62,20 @@ MUTANTS = [
         "return alpha * ce + (1 - alpha) * (temperature**2) * kl",
         "return alpha * ce + (1 - alpha) * kl",
         "tests/test_logit.py::test_temperature_squared_scaling_grows_the_kl_term",
+    ),
+    (
+        "fused experts: target_parameters dropped (silent attention-only adapter)",
+        "tuner/train.py",
+        "            target_parameters=params or None,",
+        "            target_parameters=None,",
+        "tests/test_trainer_integration.py::test_moe_training_targets_experts_when_asked",
+    ),
+    (
+        "offload guard: all_experts on CPU offload allowed again",
+        "tuner/train.py",
+        '    if strategy == "cpu_offload" and moe_targets_experts:',
+        "    if False:",
+        "tests/test_train_unit.py::test_expert_offload_combination_is_refused",
     ),
     (
         "sampler: rank stride ignored, every rank sees the whole dataset",

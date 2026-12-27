@@ -81,6 +81,7 @@ class ModelProfile:
     base_hash: str
     weight_names_source: str
     bnb_quantizable: float = 1.0
+    fused_expert_params: tuple[str, ...] = ()
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
     def require_trainable(self) -> None:
@@ -108,13 +109,22 @@ class ModelProfile:
         )
 
     def trainable_estimate_m(self, rank: int = 16) -> float:
-        """r * (d + k) per target, summed over layers - the formula from Part 1."""
+        """r * (d + k) per target, summed over layers - the formula from Part 1.
+
+        Fused expert parameters get one adapter block per expert, i.e. E * r * (d + k).
+        """
         targets = len(self.lora_targets)
         per_layer = targets * rank * 2 * self.hidden_size
+        if self.moe_strategy == "all_experts" and self.fused_expert_params:
+            per_layer = 0
+            for experts, d, k in self._fused_expert_specs:
+                per_layer += experts * rank * (d + k)
         return per_layer * self.n_layers / 1e6
 
+    _fused_expert_specs: tuple[tuple[int, int, int], ...] = ()
+
     def as_dict(self) -> dict[str, Any]:
-        d = self.__dict__.copy()
+        d = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
         d["lora_targets"] = list(self.lora_targets)
         d["warnings"] = list(self.warnings)
         return d
@@ -192,7 +202,54 @@ def _lora_targets(shapes: dict[str, list[int]], strategy: str) -> tuple[str, ...
     return tuple(sorted(targets))
 
 
-def quantizable_fraction(model_dir: str | Path, max_params_b: float = 20.0) -> float:
+@dataclass(frozen=True)
+class ModelProbe:
+    quantizable: float = 1.0
+    fused_expert_params: tuple[str, ...] = ()
+    fused_expert_specs: tuple[tuple[int, int, int], ...] = ()
+
+    @property
+    def has_fused_experts(self) -> bool:
+        return bool(self.fused_expert_params)
+
+
+def probe_model(model_dir: str | Path, max_params_b: float = 400.0) -> ModelProbe:
+    """Instantiate the architecture on the meta device: no RAM, no download.
+
+    Tells us (a) how much of the model bitsandbytes can actually quantize and (b) the names and
+    shapes of fused expert parameters, which LoRA can only reach through PEFT target_parameters.
+    """
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    try:
+        cfg = AutoConfig.from_pretrained(str(model_dir))
+        with torch.device("meta"):
+            model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
+    except Exception:  # pragma: no cover - config not instantiable without custom code
+        return ModelProbe()
+    total = sum(p.numel() for p in model.parameters())
+    if total == 0 or total / 1e9 > max_params_b:  # pragma: no cover
+        return ModelProbe()
+    linear = sum(p.numel() for m in model.modules() if isinstance(m, torch.nn.Linear) for p in m.parameters())
+    names: list[str] = []
+    specs: list[tuple[int, int, int]] = []
+    for name, param in model.named_parameters():
+        if "experts" in name and param.dim() == 3:
+            suffix = name.split(".layers.", 1)[-1]
+            suffix = suffix.split(".", 1)[1] if suffix[0].isdigit() and "." in suffix else suffix
+            if suffix not in names:
+                names.append(suffix)
+                e, d, k = (int(x) for x in param.shape)
+                specs.append((e, d, k))
+    return ModelProbe(
+        quantizable=linear / total,
+        fused_expert_params=tuple(names),
+        fused_expert_specs=tuple(specs),
+    )
+
+
+def quantizable_fraction(model_dir: str | Path, max_params_b: float = 400.0) -> float:
     """Share of parameters that live in `nn.Linear` (and therefore can be 4-bit quantized).
 
     Fused-expert implementations (OLMoE, DeepSeek-style) keep experts in one 3D Parameter, which
@@ -368,13 +425,13 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
             "moe_strategy=router adapts the router itself: routing can collapse onto a few experts "
             "while the loss still looks healthy. Watch expert load balance."
         )
-    quantizable_early = quantizable_fraction(d) if is_moe else 1.0
-    if is_moe and moe_strategy in {"all_experts", "router"} and quantizable_early < 0.95:
+    probe = probe_model(d) if is_moe else ModelProbe()
+    needs_fused = probe.quantizable < 0.95 and not probe.has_fused_experts
+    if is_moe and moe_strategy == "all_experts" and needs_fused:
         raise ValueError(
-            f"{moe_strategy} is not possible for this checkpoint: only {quantizable_early:.0%} of its "
-            "parameters are nn.Linear modules. The experts are fused tensors, which both bitsandbytes "
-            "and PEFT's target_modules cannot adapt. Use moe_strategy=shared_attention (attention only) "
-            "or a checkpoint with per-expert Linear layers."
+            f"all_experts is not possible for this checkpoint: only {probe.quantizable:.0%} of its "
+            "parameters are nn.Linear modules and no fused expert parameters were found either. "
+            "Use moe_strategy=shared_attention."
         )
     if is_moe and moe_strategy == "all_experts":
         warnings.append(
@@ -384,10 +441,18 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
 
     templates = _chat_template(d)
     targets = _lora_targets(shapes, moe_strategy)
+    if is_moe and moe_strategy == "all_experts" and probe.has_fused_experts:
+        targets = tuple(t for t in targets if ".experts." not in t)
     if is_moe and moe_strategy == "shared_attention" and not any("experts." in t for t in targets):
         note = (
             f"MoE: {experts} experts frozen (moe_strategy=shared_attention); only attention and dense "
             "layers are adapted. Use --moe-strategy all_experts for expert-level specialisation."
+        )
+    elif is_moe and moe_strategy == "all_experts" and probe.has_fused_experts:
+        note = (
+            f"MoE: {experts} fused experts adapted via PEFT target_parameters "
+            f"({', '.join(probe.fused_expert_params)}); the base weights stay bf16 "
+            "because bitsandbytes cannot quantize them."
         )
     elif is_moe:
         note = f"MoE: {experts} experts targeted by strategy {moe_strategy}."
@@ -402,11 +467,16 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
     modality = "image-text" if (has_vision or has_processor_file) else "text"
     processor_available = has_vision or has_processor_file
 
-    quantizable = quantizable_fraction(d) if is_moe else 1.0
-    if is_moe and quantizable < 0.95:
+    quantizable = probe.quantizable if is_moe else 1.0
+    if is_moe and quantizable < 0.95 and moe_strategy != "all_experts":
         warnings.append(
             f"only {quantizable:.0%} of parameters live in nn.Linear: fused expert tensors are not "
             "4-bit quantizable by bitsandbytes, so QLoRA cannot shrink this model."
+        )
+    if is_moe and quantizable < 0.95 and moe_strategy == "all_experts":
+        warnings.append(
+            f"fused experts stay in bf16 ({quantizable:.0%} quantizable), so the model needs its full "
+            "size in memory - only viable with enough VRAM or explicit CPU offload."
         )
 
     return ModelProfile(
@@ -433,6 +503,8 @@ def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> Mod
         base_hash=_base_hash(d),
         weight_names_source=source,
         bnb_quantizable=round(quantizable, 3),
+        fused_expert_params=probe.fused_expert_params,
+        _fused_expert_specs=probe.fused_expert_specs,
         warnings=tuple(warnings),
     )
 
