@@ -382,3 +382,7 @@ Basis (Transformers), Adapter (Transformers+PEFT), GGUF (llama.cpp `/completion`
 `/v1/completions`, roher Prompt, `temperature=0`). Kennzahlen: exact match, Feld-Genauigkeit,
 gepaarter Bootstrap GGUF-gegen-Adapter und Adapter-gegen-Basis. Toleranz (`--tolerance`, Default 0,02)
 wird **berichtet, nicht durchgesetzt** — kleine Eval-Sets vertragen keinen harten Abbruch.
+
+Belegt (Rev. 12): Qwen3-0.6B + SMS-Adapter, 12 Beispiele — Basis 0/12, Adapter 12/12, f16-GGUF 12/12,
+Q4_K_M-GGUF 12/12. Bei 12 Beispielen ist das CI nullbreit: kleine Verschlechterungen sind damit
+**nicht** nachweisbar, dafür braucht es ein größeres Eval-Set.

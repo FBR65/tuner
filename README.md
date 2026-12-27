@@ -178,8 +178,12 @@ uv run python -m tuner eval --model Qwen/Qwen3-0.6B --adapter runs/x/adapter \
 
 Die Export-Kontrolle rendert die Prompts **einmal** und schickt denselben String an alle drei Pfade
 (Transformers, Adapter, llama.cpp-GGUF) mit identischem Greedy-Decoding. Sie meldet den gepaarten
-Unterschied und ob er innerhalb der Toleranz liegt — **sie blockiert den Export nicht**. Gemessen:
-f16-GGUF 12/12 gegenüber Adapter 12/12 (Delta 0,000) bei der SMS-Extraktion.
+Unterschied und ob er innerhalb der Toleranz liegt — **sie blockiert den Export nicht**.
+
+Gemessen (Qwen3-0.6B, SMS-Extraktion, 12 Beispiele): Basis 0/12, Adapter 12/12, GGUF f16 12/12,
+GGUF Q4_K_M 12/12 (Delta jeweils 0,000, innerhalb der Toleranz). Q4 wurde mit einem selbst gebauten
+`llama-quantize` erzeugt (`cmake --build build --target llama-quantize`); das llama-swap-Image
+enthält das Binary nicht.
 
 Beispiel (Granite 3.1 1B MoE, Rechtssprach-Korpus, 300 Schritte): Holdout-Loss 2,097 → 1,752
 (Perplexity 8,14 → 5,77). Beispiel (Qwen3-0.6B, SMS-Extraktion, 80 Schritte): Feld-Genauigkeit
