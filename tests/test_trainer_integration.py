@@ -144,13 +144,14 @@ def test_moe_training_targets_experts_when_asked(tmp_path: Path):
             steps=2,
             batch=1,
             seq_len=32,
+            moe_targets_experts=True,
         ),
         emit=events.append,
     )
     pre = trainer.preflight()
-    assert pre["profile"]["moe_strategy"] == "shared_attention"
-    assert not any("experts." in t for t in pre["profile"]["lora_targets"])
+    assert pre["profile"]["moe_strategy"] == "all_experts"
     result = trainer.run()
     assert result.steps == 2 and len(events) == 2
     saved = json.loads((Path(result.adapter_dir) / "adapter_config.json").read_text())
-    assert not any("experts." in t for t in saved["target_modules"])
+    assert saved["target_parameters"], "the run must actually adapt the fused expert tensors"
+    assert any("experts" in p for p in saved["target_parameters"])
