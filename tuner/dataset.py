@@ -120,6 +120,7 @@ def from_docs(
     judge_threshold: int = 3,
     max_cost_usd: float | None = None,
     chunk_size: int = 1200,
+    max_chunks: int | None = None,
     seed: int = 0,
 ) -> DatasetReport:
     if max_cost_usd is None:
@@ -132,6 +133,8 @@ def from_docs(
     for p in paths:
         for i, chunk in enumerate(chunk_text(_read_text(Path(p)), size=chunk_size)):
             chunks.append((str(p), chunk, i))
+    if max_chunks:
+        chunks = chunks[:max_chunks]
     prompts = [DOC_PROMPT.format(n=questions_per_chunk).replace("<<<CHUNK>>>", c) for _, c, _ in chunks]
     cost = estimate_cost(prompts, teacher.cfg) if getattr(teacher, "cfg", None) else 0.0
     if cost > max_cost_usd:
@@ -168,7 +171,7 @@ def from_docs(
                 if any(near_duplicate(answer, k["messages"][-1]["content"]) for k in kept):
                     report.drop("near_duplicate")
                     continue
-                if not _judge_ok(question, answer, teacher, judge_threshold, report):
+                if not _judge_ok(question, answer, teacher, judge_threshold, report, source=chunk):
                     continue
                 row = {
                     "messages": [
@@ -375,15 +378,24 @@ def augment(
     return report
 
 
-def _judge_ok(question: str, answer: str, teacher: Any, threshold: int, report: DatasetReport) -> bool:
-    from tuner.distill import judge
+def _judge_ok(
+    question: str,
+    answer: str,
+    teacher: Any,
+    threshold: int,
+    report: DatasetReport,
+    source: str | None = None,
+) -> bool:
+    from tuner.distill import judge, judge_grounded
 
     try:
-        result = judge([{"prompt": question, "answer": answer}], teacher)
+        if source is not None:
+            score = int(judge_grounded(question, answer, source, teacher)["score"])
+        else:
+            score = int(judge([{"prompt": question, "answer": answer}], teacher)["scores"][0])
     except ValueError:
         report.drop("judge_unparseable")
         return False
-    score = int(result["scores"][0])
     if score < threshold:
         report.drop("judge_low")
         return False

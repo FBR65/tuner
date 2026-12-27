@@ -159,3 +159,20 @@ def test_key_never_appears_in_run_files(server, tmp_path):
     build_dataset(["Who are you?"], t, run / "out.jsonl")
     blob = "".join(p.read_text() for p in run.rglob("*") if p.is_file())
     assert "sk-secret-123" not in blob
+
+
+def test_local_endpoint_without_key(server, monkeypatch):
+    monkeypatch.delenv("TUNER_TEACHER_API_KEY", raising=False)
+    cfg_local = TeacherConfig(base_url=server, model="m", max_cost_usd=1.0, requires_key=False)
+    assert Teacher(cfg_local).complete("Who are you?").startswith("answer-")
+
+
+def test_judge_tolerates_prose_after_the_json(server):
+    from tuner.distill import judge_grounded
+
+    class Chatty(Teacher):
+        def complete(self, prompt):
+            payload = {"score": 4, "reason": "belegt"}
+            return "```json\n" + json.dumps(payload) + "\n```\n\nProsa danach."
+
+    assert judge_grounded("q", "a", "quelle", Chatty(cfg(server)))["score"] == 4

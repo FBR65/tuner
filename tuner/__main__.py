@@ -126,6 +126,7 @@ def cmd_distill(args: argparse.Namespace) -> int:
         max_tokens=args.max_tokens,
         price_in_per_mtok=args.price_in,
         price_out_per_mtok=args.price_out,
+        requires_key=not getattr(args, "no_auth", False),
     )
     rows = load_jsonl(args.prompts)
     prompts = [r.get("prompt") or r["messages"][0]["content"] for r in rows]
@@ -205,6 +206,7 @@ def _teacher_from_args(args: argparse.Namespace):
         max_tokens=600,
         price_in_per_mtok=args.price_in,
         price_out_per_mtok=args.price_out,
+        requires_key=not getattr(args, "no_auth", False),
     )
     return Teacher(cfg, cache_path=Path(args.out).with_suffix(".cache.jsonl"))
 
@@ -220,6 +222,8 @@ def cmd_dataset(args: argparse.Namespace) -> int:
             questions_per_chunk=args.questions,
             judge_threshold=args.judge_threshold,
             max_cost_usd=args.max_cost,
+            max_chunks=args.max_chunks,
+            chunk_size=args.chunk_size,
         )
     elif args.source == "from-csv":
         report = dataset.from_csv(args.input[0], args.prompt, args.keys.split(","), args.out)
@@ -330,6 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--temperature", type=float, default=0.0)
     d.add_argument("--price-in", type=float, default=0.0)
     d.add_argument("--price-out", type=float, default=0.0)
+    d.add_argument("--no-auth", action="store_true", help="local endpoint without API key")
     d.set_defaults(func=cmd_distill)
 
     ev = sub.add_parser("eval", help="base vs. tuned on held-out data (match, fields, CI)")
@@ -368,6 +373,9 @@ def build_parser() -> argparse.ArgumentParser:
     ds.add_argument("--questions", type=int, default=2, help="questions per chunk for from-docs")
     ds.add_argument("--variants", type=int, default=2, help="variants per example for augment")
     ds.add_argument("--judge-threshold", type=int, default=3)
+    ds.add_argument("--max-chunks", type=int, help="only the first N chunks (cost control)")
+    ds.add_argument("--chunk-size", type=int, default=1200)
+    ds.add_argument("--no-auth", action="store_true", help="local endpoint without API key")
     ds.add_argument("--base-url")
     ds.add_argument("--teacher-model")
     ds.add_argument("--max-cost", type=float)

@@ -34,6 +34,7 @@ class TeacherConfig:
     price_in_per_mtok: float = 0.0
     price_out_per_mtok: float = 0.0
     timeout_s: float = 120.0
+    requires_key: bool = True
 
     def __post_init__(self) -> None:
         if self.max_cost_usd is None:
@@ -83,6 +84,9 @@ class Teacher:
         return hashlib.sha256(blob.encode()).hexdigest()
 
     def _api_key(self) -> str:
+        if not self.cfg.requires_key:
+            # local llama.cpp / llama-swap endpoints usually accept any bearer token
+            return "local"
         key = os.environ.get(KEY_ENV)
         if not key:
             raise RuntimeError(
@@ -226,17 +230,37 @@ def judge(rows: Sequence[dict[str, Any]], teacher: Teacher) -> dict[str, Any]:
     }
 
 
+GROUNDED_PROMPT = (
+    "JUDGE. Bewerte ausschliesslich die ANTWORT auf die FRAGE, anhand der QUELLE. "
+    "Die Quelle ist Referenz, nicht Bewertungsgegenstand. "
+    "5 = kurz, korrekt, vollstaendig durch die Quelle belegt. 3 = korrekt, aber unscharf. "
+    "1 = falsch oder nicht belegt. 0 = keine Antwort. "
+    "Wenn die Antwort nicht direkt auf die Frage eingeht (Gedankengang, Wiederholung, Abschweifung, "
+    "oder sie nennt die Quelle statt zu antworten), hoechstens 2. "
+    'Antworte NUR mit JSON: {"score": <0-5>, "reason": "<kurz, deutsch>"}\\n\\n'
+    "QUELLE:\\n<<<SOURCE>>>\\n\\nFRAGE:\\n<<<Q>>>\\n\\nANTWORT:\\n<<<A>>>"
+)
+
+
+def judge_grounded(question: str, answer: str, source: str, teacher: Any) -> dict[str, Any]:
+    """Judge with the source text in view: without it, correct answers get scored down."""
+    prompt = (
+        GROUNDED_PROMPT.replace("<<<SOURCE>>>", source)
+        .replace("<<<Q>>>", question)
+        .replace("<<<A>>>", answer)
+    )
+    return _parse_judgement(teacher.complete(prompt), 0)
+
+
 def _parse_judgement(raw: str, index: int) -> dict[str, Any]:
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`").removeprefix("json").strip()
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
+    from tuner.evaluate import parse_json_answer
+
+    data = parse_json_answer(raw)
+    if data is None:
         raise ValueError(
-            f"teacher judgement {index} ist nicht parsebar als JSON ({exc.msg}): {raw[:120]!r}. "
+            f"teacher judgement {index} ist nicht parsebar als JSON: {raw[:120]!r}. "
             "A failed judgement is an error, not a zero."
-        ) from exc
+        )
     score = data.get("score")
     if not isinstance(score, int) or not 0 <= score <= 5:
         raise ValueError(f"teacher judgement {index} has invalid score {score!r} (expected 0..5)")

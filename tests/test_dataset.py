@@ -27,7 +27,7 @@ class FakeTeacher:
         if "JUDGE" in prompt:
             if self.fail_judge:
                 return "kein json"
-            score = 5 if "Antwort:" in prompt else 2
+            score = 5 if "antwort:" in prompt.lower() else 2
             return json.dumps({"score": score, "reason": "ok"})
         if "Frage generieren" in prompt:
             return json.dumps(
@@ -195,3 +195,28 @@ def test_split_is_deterministic_and_leakage_free(tmp_path):
     users = [json.loads(x)["messages"][0]["content"] for x in ev.read_text().splitlines()]
     train_users = {json.loads(x)["messages"][0]["content"] for x in train.read_text().splitlines()}
     assert not (set(users) & train_users)
+
+
+def test_from_docs_max_chunks_limits_cost(tmp_path):
+    big = tmp_path / "big.txt"
+    big.write_text("\n\n".join(["Der Nordpol ist kalt und hell." * 8] * 20))
+    out = tmp_path / "o.jsonl"
+    t = FakeTeacher()
+    from_docs([big], t, out, max_cost_usd=1.0, chunk_size=200, max_chunks=2)
+    assert t.calls <= 2 * 3  # 2 chunks, each: 1 generation + up to 2 judgements
+
+
+def test_document_judge_sees_the_source(tmp_path):
+    """A judge without the source scores correct answers down (found with the real teacher)."""
+    seen = []
+
+    class Recording(FakeTeacher):
+        def complete(self, prompt):
+            seen.append(prompt)
+            return super().complete(prompt)
+
+    doc = tmp_path / "d.txt"
+    doc.write_text(DOC)
+    from_docs([doc], Recording(), tmp_path / "o.jsonl", max_cost_usd=1.0, max_chunks=1)
+    judge_prompts = [p for p in seen if "JUDGE" in p]
+    assert judge_prompts and all("Quelle" in p for p in judge_prompts)
