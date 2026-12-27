@@ -123,8 +123,8 @@ def test_effective_batch_math():
 
 
 def test_rescale_keeps_effective_batch_constant():
-    before = effective_batch(2, 4, 4)
-    after = effective_batch(2, rescale_grad_accum(4, 3, 2, before), 3)
+    before = effective_batch(4, 4, 4)
+    after = effective_batch(4, rescale_grad_accum(4, 2, 4, before), 2)
     assert before == 64 and after == 64
 
 
