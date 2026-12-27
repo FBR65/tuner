@@ -125,6 +125,24 @@ Wichtige Optionen:
 Der Preflight prüft Modell, Daten und Speicher **vor** dem ersten Schritt und bricht mit Zahlen ab,
 statt mitten im Lauf in einen OOM zu laufen.
 
+### Beispiel: alle Experten trainieren (Granite 3.1 MoE 1B, 8 GB)
+
+```
+inspect:  arch=granitemoe, 1,335 B total / 0,429 B aktiv  (IBM: "1B, 400M active")
+          fused experts = block_sparse_moe.experts.gate_up_proj, …down_proj
+train:    --moe-strategy all_experts --steps 20 --seq-len 256 --batch 4
+          20 Schritte · 8,3 s · VRAM-Peak 6,36 GB · Loss 3,64 → 0,42
+adapter:  target_parameters = [gate_up_proj, down_proj]
+          96 von 288 Adapter-Tensoren liegen in den Experten
+chat:     Basis  → "I am an artificial intelligence designed to assist…"
+          Tuned  → "Hohoho! Ich bin der Weihnachtsmann vom Nordpol, wo die Wichtel…"
+```
+
+Granite antwortet im Ausgangszustand englisch; nach dem Training kommt die Persona auf Deutsch.
+`all_experts` erreicht die fused Expertentensoren über PEFT `target_parameters`, während Basisgewichte
+und Router unverändert bleiben. Zum Vergleich: OLMoE (13,8 GB fused Experten) passt nicht in 8 GB —
+der Planer lehnt dort mit Zahl ab, statt einen OOM zu riskieren.
+
 ## Multi-GPU und Multi-Node
 
 ```bash
