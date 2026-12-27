@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<title>tuner — lokal finetunen</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: ui-sans-serif, system-ui, sans-serif; background:#0e1116; color:#e6edf3; margin:0; padding:2rem; }
+  main { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin-bottom:.2rem; }
+  p.sub { color:#8b949e; margin-top:0; }
+  section { border:1px solid #21262d; border-radius:10px; padding:1rem 1.25rem; margin:1rem 0; background:#11161d; }
+  h2 { font-size:.95rem; text-transform:uppercase; letter-spacing:.08em; color:#8b949e; margin:0 0 .75rem; }
+  button { background:#1f6feb; color:white; border:0; border-radius:6px; padding:.5rem .9rem; cursor:pointer; font-weight:600; }
+  button:disabled { background:#30363d; color:#8b949e; cursor:not-allowed; }
+  input, textarea, select { background:#0d1117; color:#e6edf3; border:1px solid #30363d; border-radius:6px; padding:.45rem; width:100%; box-sizing:border-box; }
+  .row { display:flex; gap:.75rem; flex-wrap:wrap; }
+  .row > * { flex:1; min-width:140px; }
+  .issues { font-family: ui-monospace, monospace; font-size:.82rem; max-height:16rem; overflow:auto; white-space:pre-wrap; }
+  .err { color:#f85149; } .warn { color:#d29922; } .ok { color:#3fb950; }
+  #log { font-family: ui-monospace, monospace; font-size:.8rem; max-height:18rem; overflow:auto; background:#0d1117; border-radius:6px; padding:.6rem; }
+  canvas { width:100%; height:180px; background:#0d1117; border-radius:6px; }
+  .muted { color:#8b949e; font-size:.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>tuner</h1>
+  <p class="sub">Lokales Finetuning beliebiger Decoder-Modelle. Daten und Gewichte bleiben auf dieser Maschine.</p>
+
+  <section>
+    <h2>1 · Daten</h2>
+    <div class="row">
+      <input id="path" placeholder="/pfad/zu/daten.jsonl (messages | question/answer | prompt/completion)" />
+    </div>
+    <p class="muted">Oder Datei wählen: <input id="file" type="file" accept=".jsonl,.json" style="width:auto" /></p>
+    <div class="row" style="margin-top:.6rem">
+      <select id="fmt">
+        <option value="chat">chat (messages)</option>
+        <option value="qa">qa (question/answer)</option>
+        <option value="completion">completion (prompt/completion)</option>
+      </select>
+      <button id="validate" style="flex:0 0 auto">Prüfen</button>
+    </div>
+    <div id="report" class="issues muted" style="margin-top:.6rem">Noch nicht geprüft.</div>
+  </section>
+
+  <section>
+    <h2>2 · Modell &amp; Hardware</h2>
+    <div class="row">
+      <input id="modelDir" placeholder="/pfad/zu/hf-modell" />
+      <button id="inspect" style="flex:0 0 auto">Erkennen</button>
+    </div>
+    <div id="profile" class="issues muted" style="margin-top:.6rem">Kein Modell geladen.</div>
+    <div class="row" style="margin-top:.6rem">
+      <input id="seqLen" type="number" value="1024" min="128" step="128" title="max. Sequenzlänge" />
+      <button id="plan" style="flex:0 0 auto">Plan berechnen</button>
+    </div>
+    <div id="planOut" class="issues muted" style="margin-top:.6rem"></div>
+  </section>
+
+  <section>
+    <h2>3 · Training</h2>
+    <div class="row">
+      <input id="steps" type="number" value="60" min="1" title="Trainingsschritte" />
+      <input id="lr" type="number" value="0.0001" step="0.00001" title="Learning rate" />
+      <input id="batch" type="number" value="1" min="1" title="Batch pro Gerät" />
+    </div>
+    <div class="row" style="margin-top:.6rem">
+      <button id="train">Training starten</button>
+      <button id="stop" disabled style="background:#30363d">Abbrechen</button>
+    </div>
+    <canvas id="chart" width="800" height="180" style="margin-top:.8rem"></canvas>
+    <div id="log" style="margin-top:.6rem">Bereit.</div>
+  </section>
+
+  <section>
+    <h2>4 · Vorher / Nachher</h2>
+    <div class="row">
+      <input id="prompt" placeholder="Frage an das Modell" />
+      <button id="ask" style="flex:0 0 auto">Fragen</button>
+    </div>
+    <div id="answer" class="issues muted" style="margin-top:.6rem"></div>
+    <p class="muted">Der Chat nutzt das trainierte Modell, sobald der Lauf fertig ist; vorher antwortet das Basismodell.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let lastReport = null, lastRun = null;
+
+function renderIssues(target, data) {
+  const lines = [];
+  if (data.blocked !== undefined) lines.push(data.blocked ? '<span class="err">BLOCKIERT</span>' : '<span class="ok">ok</span>');
+  if (data.stats) lines.push('Beispiele: ' + data.n_examples + ' · p50 ' + data.stats.p50 + ' · p95 ' + data.stats.p95 + ' · max ' + data.stats.max + ' · empf. seq ' + data.stats.recommended_max_seq_len);
+  (data.issues || []).forEach(i => {
+    const cls = i.severity === 'error' ? 'err' : 'warn';
+    lines.push(`<span class="${cls}">[${i.severity}] ${i.code}${i.line ? ' · Zeile ' + i.line : ''}</span> ${i.message}`);
+  });
+  target.innerHTML = lines.join('\n');
+}
+
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({ detail: r.statusText }));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+
+$('validate').onclick = async () => {
+  const path = $('path').value.trim();
+  try {
+    lastReport = await post('/api/validate', { path: path || null, fmt: $('fmt').value });
+    renderIssues($('report'), lastReport);
+  } catch (e) { $('report').innerHTML = '<span class="err">' + e.message + '</span>'; }
+};
+
+$('file').onchange = async (ev) => {
+  const file = ev.target.files[0]; if (!file) return;
+  const text = await file.text();
+  const examples = text.split('\n').filter(Boolean).map(l => JSON.parse(l));
+  try {
+    lastReport = await post('/api/validate', { examples, fmt: $('fmt').value });
+    renderIssues($('report'), lastReport);
+  } catch (e) { $('report').innerHTML = '<span class="err">' + e.message + '</span>'; }
+};
+
+$('inspect').onclick = async () => {
+  try {
+    const r = await fetch('/api/models?path=' + encodeURIComponent($('modelDir').value.trim()));
+    const p = await r.json();
+    if (!r.ok) throw new Error(p.detail);
+    $('profile').innerHTML = [
+      p.arch + ' · ' + p.params_b + 'B (' + p.active_params_b + 'B aktiv) · ' + p.attention,
+      'Zielmodule: ' + p.lora_targets.join(', '),
+      'Chat-Template: ' + (p.has_chat_template ? 'ja' : 'nein → completion-Format'),
+      p.is_moe ? 'MoE: ' + p.moe_experts + ' Experten · ' + p.moe_note : 'dense',
+      p.modality !== 'text' ? '<span class="err">multimodal — v1 blockiert</span>' : '',
+      ...(p.warnings || []).map(w => '<span class="warn">' + w + '</span>')
+    ].filter(Boolean).join('\n');
+  } catch (e) { $('profile').innerHTML = '<span class="err">' + e.message + '</span>'; }
+};
+
+$('plan').onclick = async () => {
+  try {
+    const hw = await (await fetch('/api/hardware')).json();
+    const r = await fetch('/api/models?path=' + encodeURIComponent($('modelDir').value.trim()));
+    const p = await r.json();
+    if (!r.ok) throw new Error(p.detail);
+    const plan = await post('/api/plan', {
+      params_b: p.params_b, trainable_m: 16, seq_len: Number($('seqLen').value),
+      hidden_size: p.hidden_size, n_layers: p.n_layers, is_moe: p.is_moe,
+      gpus: hw.devices.map(d => ({ vram_gb: d.total_vram_gb, bf16: d.bf16, name: d.name }))
+    });
+    $('planOut').innerHTML = '<span class="ok">' + plan.strategy + '</span> · ' + plan.precision +
+      ' · batch ' + plan.per_device_batch + ' × accum ' + plan.grad_accum + ' × ' + plan.world_size +
+      ' · ~' + plan.estimated_gb + ' GB (' + (plan.vram_utilisation * 100).toFixed(0) + '% der kleinsten GPU)' +
+      (plan.notes.length ? '\n' + plan.notes.join('\n') : '');
+  } catch (e) { $('planOut').innerHTML = '<span class="err">' + e.message + '</span>'; }
+};
+
+const ctx = $('chart').getContext('2d');
+function drawLoss(points) {
+  const w = $('chart').width, h = $('chart').height;
+  ctx.clearRect(0, 0, w, h);
+  if (points.length < 2) return;
+  const max = Math.max(...points), min = Math.min(...points);
+  ctx.strokeStyle = '#3fb950'; ctx.lineWidth = 2; ctx.beginPath();
+  points.forEach((v, i) => {
+    const x = (i / (points.length - 1)) * (w - 20) + 10;
+    const y = h - 12 - ((v - min) / Math.max(1e-9, max - min)) * (h - 24);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+}
+
+$('train').onclick = async () => {
+  $('log').textContent = '';
+  try {
+    const res = await post('/api/runs', {
+      kind: 'train', steps: Number($('steps').value), lr: Number($('lr').value),
+      batch: Number($('batch').value), seq_len: Number($('seqLen').value),
+      model_dir: $('modelDir').value.trim(), data_path: $('path').value.trim()
+    });
+    lastRun = res.run_id;
+    $('train').disabled = true; $('stop').disabled = false;
+    const es = new EventSource('/api/runs/' + res.run_id + '/events');
+    const losses = [];
+    es.onmessage = (msg) => {
+      const e = JSON.parse(msg.data);
+      if (e.stage) $('log').textContent += '\n[' + e.stage + '] ' + (e.plan ? JSON.stringify(e.plan) : '') + (e.adapter || '');
+      if (e.error) { $('log').innerHTML += '\n<span class="err">' + e.error + '</span>'; es.close(); $('train').disabled = false; $('stop').disabled = true; }
+      if (e.step !== undefined) {
+        losses.push(e.loss);
+        drawLoss(losses);
+        $('log').textContent = 'Schritt ' + (e.step + 1) + ' · loss ' + e.loss.toFixed(4) +
+          ' · VRAM ' + (e.vram_peak_gb || 0) + ' GB';
+      }
+    };
+    es.onerror = () => { es.close(); $('train').disabled = false; $('stop').disabled = true; };
+  } catch (e) { $('log').innerHTML = '<span class="err">' + e.message + '</span>'; }
+};
+
+$('stop').onclick = () => { location.reload(); };
+$('ask').onclick = () => {
+  $('answer').innerHTML = '<span class="warn">Chat mit dem Adapter ist in v1 über die CLI verfügbar ' +
+    '(<code>tuner chat --adapter runs/…/adapter</code>); dieser Schalter folgt im nächsten Schritt.</span>';
+};
+</script>
+</body>
+</html>

@@ -35,6 +35,7 @@ packages = ["tuner"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["integration: needs more than the unit test path"]
 
 [tool.ruff]
 line-length = 100
