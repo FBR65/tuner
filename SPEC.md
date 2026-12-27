@@ -1,6 +1,6 @@
 # SPEC — „tuner": lokales Auto-Finetuning beliebiger Decoder-LLMs
 
-Status: **freigegeben (Rev. 5)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
+Status: **freigegeben (Rev. 6)** · umgesetzt, siehe EVIDENCE.md · Tier 2 (normale Features, aber teure Fehlkonfiguration → Failure-Model unten)
 Vorbild-UI: https://pro.byhand.ai/workflow/fine-tune-santa · Fachliche Basis: PDFs Teil 1–3 (LoRA/QLoRA, Chat-Template- und Padding-Fallen, GGUF-Export)
 
 ## 1. Ziel
@@ -283,3 +283,18 @@ Teacher: Für A12/A13/A14 werden ein **kleiner lokaler** Teacher (≤0.6B, z. B.
 und ein **Fixture-API-Teacher** (lokal gemockter HTTP-Endpoint) genutzt. Ein echter 7B-Teacher als Logit-Teacher
 ist auf 8 GB nur mit kurzer Sequenz realistisch — das ist ein dokumentierter Grenzfall, kein Abnahmekriterium.
 Für den echten Einsatz: Teacher per `openai://`-Endpoint (dann immer `response`-Modus) oder lokal ≤3B.
+
+## 8. Revision 6 — nachgetragene Verträge (durch den Nutzer beauftragt)
+
+1. **Logit-Destillation ist implementiert** (vorher bewusst gesperrt): nur lokale Teacher,
+   Tokenizer-Hash-Gleichheit erzwungen, gemeinsamer VRAM-Guard, `L = α·CE + (1−α)·T²·KL` nur auf
+   Antwort-Tokens. API-Teacher bleiben auf `response` beschränkt (keine Logits).
+2. **Qualitätsmessung** `tuner eval`: exact match, Feld-Genauigkeit, gepaarter Bootstrap mit 95-%-CI.
+   Details und Grenzen in `docs/QUALITY.md`.
+3. **GGUF-Export ist kein Skip mehr**: `merge_adapter_to_dir` + llama.cpp-Konvertierung, verifiziert bis
+   zur echten Chat-Completion über llama-swap. Neuer Vertrag: `llama_swap_entry()` liefert den
+   `models:`-Block für llama-swap.
+4. **MoE-Grenze ist jetzt gemessen statt vermutet**: fused Experten (z. B. OLMoE) sind mit
+   bitsandbytes nicht 4-bit-quantifizierbar. Der Planer rechnet den quantifizierbaren Anteil
+   (`bnb_quantizable`) mit und verweigert, statt in einen OOM zu laufen. `all_experts`/`router` werden
+   für solche Checkpoints verweigert; ein Experten-Pattern, das nichts trifft, ist ein harter Fehler.

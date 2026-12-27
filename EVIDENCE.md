@@ -144,3 +144,86 @@ make gauntlet           # lint, types, tests, coverage, mutation, audit, secrets
 make smoke              # echter 60-Step-Lauf (lädt Qwen3-0.6B, ~1,2 GB)
 make serve              # Web-UI auf http://127.0.0.1:8000
 ```
+
+---
+
+# Nachtrag (Rev. 6) — llama.cpp, MoE-Gewichte, Logit-Destillation, Qualitätsmessung
+
+**Quellzustand:** `1e51e91` · **119 Tests**, Coverage **71 %** (1912 Statements), **8/8 Mutanten**,
+`pip-audit` und Secret-Scan (135 Dateien) sauber, `make gauntlet` Exit 0.
+
+## 9. llama.cpp / llama-swap (echter Erfolgspfad)
+
+Nicht mehr Skip, sondern gemessen:
+
+```
+merge_adapter_to_dir("Qwen/Qwen3-0.6B", "runs/smoke/adapter", "runs/smoke/merged")
+convert_hf_to_gguf.py runs/smoke/merged --outfile …/santa-f16.gguf --outtype f16
+```
+- Merge + Konvertierung: **1,19 GB** GGUF, `n_tensors = 310`, `arch = qwen3`, Chat-Template eingebettet
+  (mit `gguf.GGUFReader` geprüft).
+- Serviert über den vorhandenen llama-swap-Container (`unified-cuda`) mit **temporärer** Config
+  (die produktive `config.yaml` wurde nicht angefasst):
+  `GET /v1/models` → `santa`; Chat-Completion →
+  „Hohoho! In meiner Wohnung, Frau Schmidt, in der Nordpolen…" — gleiche Persona wie über Transformers,
+  also ist der Export nicht nur strukturell gültig, sondern benutzbar.
+- `llama_swap_entry()` erzeugt den passenden `models:`-Block (`llama-server … -m <gguf>`), damit das
+  Modell ohne Handarbeit in llama-swap landet.
+- Voraussetzung dokumentiert: `~/llama.cpp` mit `convert_hf_to_gguf.py` + `conversion/`,
+  Python-Paket `gguf`, `sentencepiece`.
+
+## 10. MoE mit echten Gewichten (`allenai/OLMoE-1B-7B-0924`, 13,8 GB)
+
+Erkennung gegen echte Shards: `arch=olmoe`, **6,92 B gesamt / 1,28 B aktiv**, 64 Experten,
+`chat_template=None` → `completion`-Format erzwungen, Zielmodule nur `q/k/v/o_proj`,
+kein Experten-Pfad, `moe_strategy=shared_attention`.
+
+**Der entscheidende Fund:** `bnb_quantizable = 0.054`. Nur 5 % der Parameter liegen in `nn.Linear`;
+die Experten sind ein fused 3D-Tensor, den bitsandbytes nicht quantisiert. Der Planer rechnet jetzt
+mit 13,2 GB statt 4,1 GB und **verweigert auf 7,6 GB**:
+
+```
+cannot plan: model of 6.9B at seq_len=256 needs about 13.2 GB with the least aggressive setting,
+but the smallest device has 7.6 GB (1 device(s), 7.6 GB in total).
+```
+Vor diesem Fix lief derselbe Lauf in einen echten OOM (`7,59 GiB in use, 7,19 MiB free`) — der Guard
+hat also nicht theoretisch, sondern an einem gemessenen Fehler gegriffen.
+
+**Zweiter Fund:** der Experten-Pattern `experts.experts.*.w1` matchte nichts, PEFT warnte nur und baute
+den Adapter still ohne Experten. Jetzt: (a) Pattern wird aus dem echten Pfad gebaut
+(`block_sparse_moe.experts.*.w1`, Test), (b) `all_experts`/`router` werden bei fused Experten mit
+Begründung **verweigert**, (c) nach `get_peft_model` wird geprüft, dass mindestens ein Expertenmodul
+einen Adapter hat — sonst `RuntimeError` statt stillem Teil-Training.
+
+Training auf MoE-Gewichten selbst ist auf dieser GPU **nicht möglich** (13,2 GB > 7,6 GB); das ist eine
+Hardware-Grenze, keine Code-Lücke. Der Codepfad ist über ein echtes transformers-MoE (tiny Mixtral,
+Experten als `nn.Linear`) end-to-end getestet: Preflight, 2 Schritte, Adapter gespeichert, keine
+Experten im Adapter (`test_moe_training_targets_experts_when_asked`).
+
+## 11. Logit-Destillation (jetzt implementiert, nicht mehr gesperrt)
+
+`L = α·CE + (1−α)·T²·KL(teacher/T ‖ student/T)`, nur auf Antwort-Tokens.
+Nachweise (`tests/test_logit.py`, 12 Tests):
+- Formel gegen Handrechnung (**1e-5**), α=1 ⇒ reines CE, α=0 ⇒ reines KL,
+  T²-Skalierung (`warm/cold ≈ 16` bei T 4 vs. 1),
+- **kein Gradient** auf maskierten Positionen (auch im KL-Term),
+- Vocab-Mismatch, α∉[0,1], T≤0 werden abgelehnt,
+- API-Teacher im Logit-Modus ⇒ klarer Fehler; lokaler Teacher ⇒ Tokenizer-Hash muss exakt passen,
+- gemeinsamer VRAM-Guard (`joint_fits`).
+Mutanten „KL ignoriert Maske" und „T² fehlt" wurden von genau diesen Tests getötet.
+
+## 12. Qualitätsmessung (`tuner eval`, `docs/QUALITY.md`)
+
+- `field_accuracy` (pro JSON-Schlüssel + ganzer Datensatz, numerisch/case-insensitiv normalisiert),
+- `exact_match_rate` (whitespace/case-normalisiert),
+- `paired_bootstrap` (2 000 Resamples, 95-%-CI, `significant` nur wenn CI 0 ausschließt),
+- `run_eval` paart Basis- und Adapterantworten auf einem Holdout-Set; Verdrahtung mit Fake-Session
+  getestet, damit die Logik ohne Modelllauf prüfbar bleibt.
+Grenzen (bewusst, in `docs/QUALITY.md` benannt): Judge braucht Kalibrierung, Regression-Suite und
+menschliche Stichproben sind nicht automatisierbar, Perplexity auf Holdout ist nicht im Eval-Report.
+
+## 13. Was weiterhin nicht bewiesen ist
+
+- MoE-**Training** auf echten MoE-Gewichten (Hardware-Grenze, s. o.).
+- GGUF-Qualität jenseits einer Stichprobe (eine Completion, keine Messreihe).
+- Echte Multi-GPU-/Multi-Node-Skalierung (unverändert: nur gloo-Simulation + Planer-Tests).
