@@ -47,17 +47,23 @@ def test_single_gpu_small_model_fits_in_bf16():
 
 
 def test_aggregate_vram_is_not_used_for_fit():
-    """3B in bf16 needs ~6 GB weights alone -> must not 'fit because 2x8=16'."""
-    p = plan(est(params_b=3.0, trainable_m=20, seq_len=2048), hw(8, 8))
+    """3B in bf16 braucht ~5.6 GB Gewichte; bei seq 4096 passt es auch mit batch=1 nicht in 8 GB,
+    obwohl 2x8 GB in Summe 16 GB haetten. Also 4-bit, nicht 'passt schon'."""
+    p = plan(est(params_b=3.0, trainable_m=20, seq_len=4096), hw(8, 8))
     assert p.strategy == "ddp_qlora"
     assert p.precision == "int4"
     assert p.per_device_batch >= 1
 
 
-def test_big_gpus_use_fsdp_for_70b():
-    p = plan(est(params_b=70.0, trainable_m=200, seq_len=2048, hidden=8192, layers=80), hw(80, 80, 80, 80))
-    assert p.strategy == "fsdp"
-    assert p.world_size == 4
+def test_70b_on_4x80_uses_qlora_and_fsdp_shards_only_when_int4_off():
+    """QLoRA-DDP ist bei 70B auf 4x80 der Normalfall (4-bit Basis + Adapter pro Rank).
+    FSDP kommt erst, wenn 4-bit ausgeschlossen ist - dann muessen die Gewichte wirklich sharden."""
+    est70 = est(params_b=70.0, trainable_m=200, seq_len=2048, hidden=8192, layers=80)
+    p = plan(est70, hw(80, 80, 80, 80))
+    assert p.strategy == "ddp_qlora"
+    f = plan(est70, hw(80, 80, 80, 80), allow_int4=False)
+    assert f.strategy == "fsdp"
+    assert any("shard" in n.lower() for n in f.notes)
 
 
 def test_heterogeneous_gpus_refused_with_subset_suggestion():
@@ -92,10 +98,12 @@ def test_model_too_large_even_with_fsdp_is_refused_with_number():
     assert "GB" in msg
 
 
-def test_lora_needed_but_no_bit_reduction_available_without_bnb():
-    p = plan(est(params_b=3.0, trainable_m=20), hw(8), allow_int4=False)
-    assert p.strategy == "fsdp"
-    assert p.precision != "int4"
+def test_without_int4_oversized_model_is_refused_with_number():
+    """FSDP auf einem Gerät ist kein Weg: 7B bf16 = ~13 GB, also klarer Fehler mit Zahl."""
+    with pytest.raises(ValueError) as e:
+        plan(est(params_b=7.0, trainable_m=20), hw(8), allow_int4=False)
+    msg = str(e.value)
+    assert "GB" in msg and ("int4" in msg or "4-bit" in msg)
 
 
 def test_plan_reports_smallest_device_margin():

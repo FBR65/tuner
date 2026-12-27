@@ -37,12 +37,13 @@ MOE_WEIGHTS = {
     "model.layers.0.self_attn.v_proj.weight": [512, 2048],
     "model.layers.0.self_attn.o_proj.weight": [2048, 2048],
     "model.layers.0.mlp.gate.weight": [64, 2048],
-    "model.layers.0.mlp.experts.0.gate_proj.weight": [1024, 2048],
-    "model.layers.0.mlp.experts.0.up_proj.weight": [1024, 2048],
-    "model.layers.0.mlp.experts.0.down_proj.weight": [2048, 1024],
-    "model.layers.0.mlp.experts.63.down_proj.weight": [2048, 1024],
     "lm_head.weight": [32000, 2048],
 }
+
+for _e in range(64):
+    MOE_WEIGHTS[f"model.layers.0.mlp.experts.{_e}.gate_proj.weight"] = [1024, 2048]
+    MOE_WEIGHTS[f"model.layers.0.mlp.experts.{_e}.up_proj.weight"] = [1024, 2048]
+    MOE_WEIGHTS[f"model.layers.0.mlp.experts.{_e}.down_proj.weight"] = [2048, 1024]
 
 GPT2_WEIGHTS = {
     "transformer.wte.weight": [50257, 768],
@@ -110,7 +111,7 @@ GPT2_CFG = {"architectures": ["GPT2LMHeadModel"], "n_embd": 768, "n_layer": 12, 
 
 
 def test_qwen_targets_from_real_weight_names(tmp_path):
-    p = detect(make_model(tmp_path, QWEN_CFG, QWEN_WEIGHTS, chat_template="{{ messages }}"))
+    p = detect(make_model(tmp_path, QWEN_CFG, QWEN_WEIGHTS, chat_template="{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"))
     assert p.arch == "qwen3"
     assert "q_proj" in p.lora_targets and "down_proj" in p.lora_targets
     assert "embed_tokens" not in p.lora_targets
@@ -145,7 +146,7 @@ def test_gemma_multimodal_is_flagged_and_blocked(tmp_path):
 
 
 def test_moe_default_is_shared_attention(tmp_path):
-    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS, chat_template="{{ messages }}"))
+    p = detect(make_model(tmp_path, MOE_CFG, MOE_WEIGHTS, chat_template="{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}"))
     assert p.is_moe is True
     assert p.moe_experts == 64
     assert p.moe_strategy == "shared_attention"

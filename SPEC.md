@@ -184,8 +184,14 @@ Kein neues Paket für die API: `urllib.request` (stdlib) reicht für OpenAI-komp
 - A6 Preflight verweigert ein 3B-Modell bei `seq=4096,batch=8` auf 8 GB mit konkreter Empfehlung **und** bietet
   den Plan an, der stattdessen passt (Batch/Accum oder `fsdp`), statt nur abzulehnen.
 - A6b Planer-Unit-Tests gegen synthetische Hardware (kein GPU nötig): 1×8 GB → `single`/`ddp_qlora`;
-  2×8 GB + 3B-Modell → `ddp_qlora`, nicht „passt wegen 16 GB Summe"; 4×80 GB + 70B → `fsdp`; 8 GB + 24 GB
+  2×8 GB + 3B-Modell bei seq 4096 → `ddp_qlora`, nicht „passt wegen 16 GB Summe"; 4×80 GB + 70B →
+  `ddp_qlora` (QLoRA-DDP, Standardroute) und `fsdp` **nur** wenn 4-bit ausgeschlossen wird; 8 GB + 24 GB
   heterogen → Verweigerung mit Teilmenge-Vorschlag; `--hardware 4xA100.yaml` plant für fremde Maschine.
+
+  *Korrektur Rev. 5 (beim ersten Testlauf aufgefallen):* die ursprüngliche Fassung verlangte FSDP bei
+  70B/4×80 GB. Das war falsch begründet — bei LoRA ist 4-bit-DDP speichereffizienter als bf16-FSDP, und
+  FSDP für LoRA ist nur sinnvoll, wo 4-bit nicht erlaubt ist oder Full-FT läuft. Test und Spec wurden
+  entsprechend korrigiert, nicht der Code an den Test angepasst.
 - A6c Effektive Batch-Invarianz: Für `world_size ∈ {1,2,4,8}` ist `batch_global × grad_accum × world_size`
   identisch; Property-Test über zufällige Hardware-Configs, inkl. `lr`-Regel.
 - A6d Multi-Rank-Smoke ohne GPU: 2 Prozesse, `torch.distributed` gloo, Tiny-Modell (Zufallsgewichte), 10 Steps

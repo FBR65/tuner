@@ -1,5 +1,363 @@
-def _ni(*a, **k):
-    raise NotImplementedError
+"""Capability detection for any decoder LLM: what to adapt, how, and whether it is trainable.
+
+Deliberately not a model whitelist: LoRA target modules are derived from the module names that
+actually exist in the checkpoint, and architecture facts come from config.json.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from tuner.hardware import ModelEstimate
+
+PROJ_FAMILIES = (
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+    "query",
+    "key",
+    "value",
+    "dense",
+    "c_attn",
+    "c_proj",
+    "c_fc",
+    "fc1",
+    "fc2",
+    "Wqkv",
+    "out_proj",
+    "qkv",
+)
+EXCLUDE_PARTS = ("embed", "lm_head", "wte", "wpe", "norm", "rotary", "position_embeddings")
+MODEL_TYPE_ALIASES = {
+    "qwen3forcausallm": "qwen3",
+    "qwen2forcausallm": "qwen2",
+    "qwen3moeforcausallm": "qwen3_moe",
+    "gemma3forcausallm": "gemma3",
+    "gemma3textmodel": "gemma3_text",
+    "llamaforcausallm": "llama",
+    "olmoeForCausalLM".lower(): "olmoe",
+    "gpt2lmheadmodel": "gpt2",
+    "mistralforcausallm": "mistral",
+    "phiforcausallm": "phi",
+    "ph3forcausallm": "phi3",
+    "falconforcausallm": "falcon",
+}
 
 
-detect = estimate = _ni
+@dataclass(frozen=True)
+class ModelProfile:
+    model_dir: str
+    arch: str
+    params_b: float
+    active_params_b: float
+    hidden_size: int
+    n_layers: int
+    n_heads: int
+    n_kv_heads: int
+    attention: str
+    tied_embeddings: bool
+    chat_template: str | None
+    has_chat_template: bool
+    default_dataset_format: str
+    lora_targets: tuple[str, ...]
+    is_moe: bool
+    moe_experts: int
+    moe_strategy: str
+    moe_note: str
+    modality: str
+    processor_available: bool
+    base_hash: str
+    weight_names_source: str
+    warnings: tuple[str, ...] = field(default_factory=tuple)
+
+    def require_trainable(self) -> None:
+        if self.modality != "text":
+            raise ValueError(
+                f"model is multimodal (modality={self.modality}). v1 trains text-only decoder LLMs; "
+                "image/audio pipelines are a documented extension point in SPEC.md 3.1 rule 6. "
+                "Use a text-only checkpoint of the same family."
+            )
+        if not self.lora_targets:
+            raise ValueError(
+                "no LoRA target modules detected - the checkpoint exposes no known projection names. "
+                "Refusing to guess; inspect weight names with `tuner inspect`."
+            )
+
+    def estimate(self, seq_len: int, batch: int = 1) -> ModelEstimate:
+        return ModelEstimate(
+            params_b=self.params_b,
+            trainable_m=self.trainable_estimate_m(),
+            seq_len=seq_len,
+            hidden_size=self.hidden_size,
+            n_layers=self.n_layers,
+            is_moe=self.is_moe,
+        )
+
+    def trainable_estimate_m(self, rank: int = 16) -> float:
+        """r * (d + k) per target, summed over layers - the formula from Part 1."""
+        targets = len(self.lora_targets)
+        per_layer = targets * rank * 2 * self.hidden_size
+        return per_layer * self.n_layers / 1e6
+
+    def as_dict(self) -> dict[str, Any]:
+        d = self.__dict__.copy()
+        d["lora_targets"] = list(self.lora_targets)
+        d["warnings"] = list(self.warnings)
+        return d
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text())
+
+
+def _safetensors_shapes(path: Path) -> dict[str, list[int]]:
+    with path.open("rb") as fh:
+        raw = fh.read(8)
+        if len(raw) < 8:
+            return {}
+        (n,) = struct.unpack("<Q", raw)
+        header = json.loads(fh.read(n) or b"{}")
+    return {k: v["shape"] for k, v in header.items() if isinstance(v, dict) and "shape" in v}
+
+
+def _weight_names_and_shapes(model_dir: Path) -> tuple[dict[str, list[int]], str]:
+    shapes_file = model_dir / "weight_shapes.json"
+    index_file = model_dir / "model.safetensors.index.json"
+    if shapes_file.exists():
+        return _read_json(shapes_file), "weight_shapes.json"
+    shards = sorted(model_dir.glob("*.safetensors"))
+    if shards:
+        shapes: dict[str, list[int]] = {}
+        for shard in shards:
+            shapes.update(_safetensors_shapes(shard))
+        if shapes:
+            return shapes, "safetensors headers"
+    if index_file.exists():
+        index = _read_json(index_file)
+        return {name: [] for name in index.get("weight_map", {})}, "index (names only)"
+    return {}, "config only"
+
+
+def _text_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    return cfg.get("text_config", cfg)
+
+
+def _arch_of(cfg: dict[str, Any]) -> str:
+    archs = cfg.get("architectures") or []
+    raw = str(archs[0]) if archs else str(cfg.get("model_type", "unknown"))
+    key = raw.lower()
+    return MODEL_TYPE_ALIASES.get(key, key.replace("forcausallm", ""))
+
+
+def _lora_targets(shapes: dict[str, list[int]], strategy: str) -> tuple[str, ...]:
+    targets: set[str] = set()
+    for name, shape in shapes.items():
+        if not name.endswith(".weight"):
+            continue
+        if len(shape) not in (0, 2):
+            continue
+        parts = name[: -len(".weight")].split(".")
+        leaf = parts[-1]
+        if leaf not in PROJ_FAMILIES:
+            continue
+        if any(bad in name for bad in EXCLUDE_PARTS):
+            continue
+        if ".experts." in name:
+            if strategy == "all_experts":
+                targets.add(f"{parts[-3]}.experts.*.{leaf}" if len(parts) >= 3 else f"experts.*.{leaf}")
+            continue
+        if leaf == "gate" and strategy == "router":
+            targets.add("mlp.gate")
+            continue
+        targets.add(leaf)
+    if strategy == "router":
+        targets.add("mlp.gate")
+    return tuple(sorted(targets))
+
+
+def _count_params(shapes: dict[str, list[int]], cfg: dict[str, Any]) -> tuple[float, float]:
+    """Total and per-token-active parameter count in billions.
+
+    Checkpoints from large models often ship only partial shards or a single layer in the index;
+    the observed layer is therefore extrapolated by depth, which is what the config states.
+    """
+    tc = _text_cfg(cfg)
+    layers = int(tc.get("num_hidden_layers", tc.get("n_layer", 1)) or 1)
+    if shapes:
+        layer_keys = [k for k in shapes if ".layers.0." in k or ".h.0." in k]
+        if layer_keys:
+            layer_sum = sum(_numel(shapes[k]) for k in layer_keys)
+            non_layer = sum(_numel(v) for k, v in shapes.items() if k not in layer_keys)
+            total = layer_sum * layers + non_layer
+        else:
+            total = sum(_numel(v) for v in shapes.values())
+        if total > 0:
+            active = total
+            if int(tc.get("num_experts", 1) or 1) > 1:
+                active = _moe_active(shapes, cfg, layers, total)
+            return total / 1e9, active / 1e9
+    return _count_params_from_config(cfg)
+
+
+def _count_params_from_config(cfg: dict[str, Any]) -> tuple[float, float]:
+    tc = _text_cfg(cfg)
+    layers = int(tc.get("num_hidden_layers", tc.get("n_layer", 1)) or 1)
+    hidden = int(tc.get("hidden_size", tc.get("n_embd", 1024)))
+    vocab = int(tc.get("vocab_size", 32000))
+    inter = int(tc.get("intermediate_size", 4 * hidden))
+    n_heads = int(tc.get("num_attention_heads", tc.get("n_head", 8)) or 8)
+    kv = int(tc.get("num_key_value_heads", n_heads) or n_heads)
+    head_dim = int(tc.get("head_dim", hidden // max(1, n_heads)))
+    experts = int(tc.get("num_experts", 1) or 1)
+    moe_inter = int(tc.get("moe_intermediate_size", inter) or inter)
+    attn = hidden * (n_heads * head_dim) + 2 * hidden * (kv * head_dim) + (n_heads * head_dim) * hidden
+    ffn = experts * 3 * hidden * moe_inter if experts > 1 else 3 * hidden * inter
+    embed = vocab * hidden * (1 if cfg.get("tie_word_embeddings") else 2)
+    total = embed + layers * (attn + ffn)
+    if experts > 1:
+        used = int(tc.get("num_experts_per_tok", 2) or 2)
+        active = embed + layers * (attn + used * 3 * hidden * moe_inter)
+    else:
+        active = total
+    return total / 1e9, active / 1e9
+
+
+def _numel(shape: list[int]) -> int:
+    n = 1
+    for dim in shape:
+        n *= int(dim)
+    return n
+
+
+def _moe_active(shapes: dict[str, list[int]], cfg: dict[str, Any], layers: int, total: int) -> float:
+    tc = _text_cfg(cfg)
+    per_tok = int(tc.get("num_experts_per_tok", 2) or 2)
+    experts = int(tc.get("num_experts", 1) or 1)
+    expert_numel = sum(
+        _numel(s) for k, s in shapes.items() if ".experts." in k and ".experts.0." in k
+    )
+    if expert_numel and experts:
+        frozen = expert_numel * (experts - per_tok) * layers
+        return max(1.0, total - frozen)
+    moe_inter = int(tc.get("moe_intermediate_size", 0) or 0)
+    hidden = int(tc.get("hidden_size", 1024))
+    if moe_inter:
+        used = layers * per_tok * 3 * hidden * moe_inter
+        all_experts = layers * experts * 3 * hidden * moe_inter
+        return total - (all_experts - used)
+    return total
+
+
+def _base_hash(model_dir: Path, files: tuple[str, ...] = ("config.json", "tokenizer_config.json")) -> str:
+    h = hashlib.sha256()
+    for name in files:
+        p = model_dir / name
+        if p.exists():
+            h.update(name.encode())
+            h.update(p.read_bytes())
+    index = model_dir / "model.safetensors.index.json"
+    if index.exists():
+        h.update(b"index")
+        h.update(index.read_bytes()[:4096])
+    return h.hexdigest()[:16]
+
+
+def detect(model_dir: str | Path, moe_strategy: str = "shared_attention") -> ModelProfile:
+    d = Path(model_dir)
+    if not (d / "config.json").exists():
+        raise FileNotFoundError(f"{d} has no config.json - not a HF model directory")
+    cfg = _read_json(d / "config.json")
+    tc = _text_cfg(cfg)
+    shapes, source = _weight_names_and_shapes(d)
+
+    arch = _arch_of(cfg)
+    n_heads = int(tc.get("num_attention_heads", tc.get("n_head", 1)) or 1)
+    n_kv = int(tc.get("num_key_value_heads", n_heads) or n_heads)
+    hidden = int(tc.get("hidden_size", tc.get("n_embd", 0)) or 0)
+    layers = int(tc.get("num_hidden_layers", tc.get("n_layer", 0)) or 0)
+    experts = int(tc.get("num_experts", tc.get("num_local_experts", 1)) or 1)
+    is_moe = experts > 1
+
+    warnings: list[str] = []
+    if moe_strategy not in {"shared_attention", "all_experts", "router"}:
+        raise ValueError(f"unknown moe_strategy {moe_strategy!r}")
+    if is_moe and moe_strategy == "router":
+        warnings.append(
+            "moe_strategy=router adapts the router itself: routing can collapse onto a few experts "
+            "while the loss still looks healthy. Watch expert load balance."
+        )
+    if is_moe and moe_strategy == "all_experts":
+        warnings.append(
+            f"moe_strategy=all_experts trains LoRA on all {experts} experts per layer: "
+            "trainable parameters grow by that factor."
+        )
+
+    templates = _chat_template(d)
+    targets = _lora_targets(shapes, moe_strategy)
+    if is_moe and moe_strategy == "shared_attention" and not any("experts." in t for t in targets):
+        note = (
+            f"MoE: {experts} experts frozen (moe_strategy=shared_attention); only attention and dense "
+            "layers are adapted. Use --moe-strategy all_experts for expert-level specialisation."
+        )
+    elif is_moe:
+        note = f"MoE: {experts} experts targeted by strategy {moe_strategy}."
+    else:
+        note = ""
+
+    total_b, active_b = _count_params(shapes, cfg)
+    has_vision = bool(cfg.get("vision_config") or cfg.get("audio_config"))
+    has_processor_file = (d / "preprocessor_config.json").exists() or (d / "processor_config.json").exists()
+    modality = "image-text" if (has_vision or has_processor_file) else "text"
+    processor_available = has_vision or has_processor_file
+
+    return ModelProfile(
+        model_dir=str(d),
+        arch=arch,
+        params_b=round(total_b, 3),
+        active_params_b=round(active_b, 3),
+        hidden_size=hidden,
+        n_layers=layers,
+        n_heads=n_heads,
+        n_kv_heads=n_kv,
+        attention="gqa" if n_kv < n_heads else "mha",
+        tied_embeddings=bool(cfg.get("tie_word_embeddings", False)),
+        chat_template=templates,
+        has_chat_template=templates is not None,
+        default_dataset_format="chat" if templates is not None else "completion",
+        lora_targets=targets,
+        is_moe=is_moe,
+        moe_experts=experts,
+        moe_strategy=moe_strategy,
+        moe_note=note,
+        modality=modality,
+        processor_available=processor_available,
+        base_hash=_base_hash(d),
+        weight_names_source=source,
+        warnings=tuple(warnings),
+    )
+
+
+def _chat_template(d: Path) -> str | None:
+    cfg_path = d / "tokenizer_config.json"
+    if not cfg_path.exists():
+        return None
+    cfg = _read_json(cfg_path)
+    tpl = cfg.get("chat_template")
+    if isinstance(tpl, list):
+        tpl = next((t.get("template") for t in tpl if t.get("name") == "default"), tpl[0].get("template") if tpl else None)
+    if not isinstance(tpl, str) or "{%" not in tpl:
+        return None
+    return tpl
+
+
+def estimate(profile: ModelProfile, seq_len: int, batch: int = 1) -> ModelEstimate:
+    return profile.estimate(seq_len=seq_len, batch=batch)
